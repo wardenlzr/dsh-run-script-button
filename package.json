@@ -1,0 +1,66 @@
+{
+  "name": "dsh-run-script-button",
+  "version": "0.1.0",
+  "description": "Adds a one-click session-header button that runs a configured local .bat, .cmd, or .ps1 script on Windows, with right-click script selection.",
+  "author": "wardenlzr",
+  "license": "MIT",
+  "homepage": "https://github.com/wardenlzr/dsh-run-script-button#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wardenlzr/dsh-run-script-button.git"
+  },
+  "bugs": {
+    "url": "https://github.com/wardenlzr/dsh-run-script-button/issues"
+  },
+  "keywords": [
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "run-script",
+    "windows"
+  ],
+  "engines": {
+    "node": ">=22",
+    "dsh": ">=0.2.2-rc.5 <0.3.0-0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "^3.18.1 || ^3.20.0-alpha.1"
+  },
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "sample.ps1",
+    "choose-script.ps1",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

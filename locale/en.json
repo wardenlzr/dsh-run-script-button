@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Run script button",
+    "description": "Adds a one-click button beside the session header's More actions menu that runs a configured local .bat, .cmd, or .ps1 script. The button label, script path, arguments, working directory, and wait time are configuration fields."
+  }
+}

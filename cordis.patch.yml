@@ -1,0 +1,12 @@
+# Inserts the run-script-button Host row. The `config` below is the live,
+# editable configuration: change `label` and `script` to bind the button to
+# your own .bat/.cmd/.ps1 file. The Client half reads these values through
+# the run-script-button settings form.
+- insert:
+    - id: run-script-button
+      name: 'dsh-run-script-button'
+      config:
+        enabled: true
+        label: 运行 sample.ps1
+        script: sample.ps1
+        waitMs: 1500
