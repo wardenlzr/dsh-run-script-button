@@ -1,7 +1,7 @@
 {
   "name": "dsh-run-script-button",
-  "version": "0.1.0",
-  "description": "Adds a one-click session-header button that runs a configured local .bat, .cmd, or .ps1 script on Windows, with right-click script selection.",
+  "version": "0.2.0",
+  "description": "Adds a one-click session-header button that runs a configured local .bat, .cmd, or .ps1 script on Windows, with fast right-click script selection and per-workspace scripts.",
   "author": "wardenlzr",
   "license": "MIT",
   "homepage": "https://github.com/wardenlzr/dsh-run-script-button#readme",
@@ -43,6 +43,7 @@
     "cordis.patch.yml",
     "sample.ps1",
     "choose-script.ps1",
+    "choose-script-server.ps1",
     "locale/*.json",
     "icon.svg",
     "README.md",

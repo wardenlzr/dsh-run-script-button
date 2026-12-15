@@ -7,6 +7,6 @@
       name: 'dsh-run-script-button'
       config:
         enabled: true
-        label: 运行 sample.ps1
+        label: sample.ps1
         script: sample.ps1
         waitMs: 1500

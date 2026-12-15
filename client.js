@@ -20,6 +20,81 @@ window.__ModuleLoader__.load({
     const RUN_COMMAND = '/run-script'
     const CHOOSE_COMMAND = '/run-script choose'
     const FALLBACK_LABEL = '运行脚本'
+    /**
+     * Button text budget: one CJK / fullwidth glyph costs 2 units, one ASCII
+     * glyph costs 1, so the budget of 10 means at most 5 Han characters or
+     * 10 English characters. Overflow is replaced with "...".
+     */
+    const MAX_TEXT_UNITS = 10
+    function charUnits(ch) {
+      const code = ch.codePointAt(0)
+      return code >= 0x1100 && (
+        code <= 0x115f || code === 0x2329 || code === 0x232a
+        || (code >= 0x2e80 && code <= 0xa4cf && code !== 0x303f)
+        || (code >= 0xac00 && code <= 0xd7a3)
+        || (code >= 0xf900 && code <= 0xfaff)
+        || (code >= 0xfe10 && code <= 0xfe19)
+        || (code >= 0xfe30 && code <= 0xfe6f)
+        || (code >= 0xff00 && code <= 0xff60)
+        || (code >= 0xffe0 && code <= 0xffe6)
+        || (code >= 0x1f300 && code <= 0x1faff)
+      ) ? 2 : 1
+    }
+    /** Drop a leading "运行" (the stored labels still carry it for tooltips). */
+    function stripRunPrefix(text) {
+      return String(text ?? '').trim().replace(/^运行\s*/u, '')
+    }
+    /** Truncate by display units, appending "..." only when something was cut. */
+    function truncateText(text) {
+      const source = String(text ?? '')
+      let units = 0
+      let result = ''
+      let truncated = false
+      for (const ch of source) {
+        const width = charUnits(ch)
+        if (units + width > MAX_TEXT_UNITS) { truncated = true; break }
+        result += ch
+        units += width
+      }
+      return truncated ? `${result}...` : result
+    }
+    /** The single place that produces visible button text. */
+    function displayText(text) {
+      return truncateText(stripRunPrefix(text))
+    }
+    /** Mirror of the Host's workspaceKey: trim trailing separators, lowercase on Windows. */
+    function normalizeWorkspaceKey(directory) {
+      const raw = String(directory ?? '').trim()
+      if (raw === '') return ''
+      const normalized = raw.replace(/[\\/]+$/, '')
+      return /^win/i.test(String(navigator?.userAgentData?.platform ?? navigator?.platform ?? ''))
+        ? normalized.toLowerCase()
+        : normalized
+    }
+    /** Compute the same effective label the Host uses for this workspace. */
+    function effectiveLabel(value, workspaceDirectory) {
+      const key = normalizeWorkspaceKey(workspaceDirectory)
+      const overrides = value?.workspaces
+      if (key !== '' && overrides && typeof overrides === 'object') {
+        let found = overrides[key]
+        if (found === undefined) {
+          const lowered = key.toLowerCase()
+          for (const candidate of Object.keys(overrides)) {
+            if (candidate.toLowerCase() === lowered) { found = overrides[candidate]; break }
+          }
+        }
+        if (found && typeof found === 'object') {
+          const label = String(found.label ?? '').trim()
+          if (label !== '') return label
+          const script = String(found.script ?? '').trim()
+          if (script !== '') return script.split(/[\\/]/).pop()
+        }
+      }
+      const global = typeof value?.label === 'string' && value.label.trim() !== ''
+        ? value.label.trim()
+        : FALLBACK_LABEL
+      return global
+    }
     const VISUALLY_HIDDEN = {
       position: 'absolute',
       width: '1px',
@@ -43,10 +118,10 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * @param {object} props - injected `form`, `runScript`, `chooseScript` and slot props.
+     * @param {object} props - injected `form`, `runScript`, `chooseScript`, `useProjection` and slot props.
      * @returns {React.ReactElement | null} the header action.
      */
-    function RunScriptButton({ form, runScript, chooseScript }) {
+    function RunScriptButton({ form, runScript, chooseScript, useProjection }) {
       const [activity, setActivity] = useState(null)
       const [hovered, setHovered] = useState(false)
       const [failure, setFailure] = useState(null)
@@ -58,9 +133,16 @@ window.__ModuleLoader__.load({
       const snapshot = useSyncExternalStore(subscribe, getSnapshot)
       const value = snapshot.value ?? {}
       const enabled = value.enabled !== false
-      const label = typeof value.label === 'string' && value.label.trim() !== ''
-        ? value.label.trim()
-        : FALLBACK_LABEL
+      // The working directory is the workspace identity for this plugin. The
+      // wire projection keeps it current as the session's workspace changes,
+      // so the label reflects the right workspace without any extra RPC.
+      const workspaceDirectory = typeof useProjection === 'function'
+        ? useProjection('workingDirectory')
+        : ''
+      // Normalize once: drop any legacy "运行" prefix so it never appears in
+      // the visible text, tooltip, or accessible name. Full value (without the
+      // prefix) is kept for title / aria-label; only visible text is truncated.
+      const label = stripRunPrefix(effectiveLabel(value, workspaceDirectory))
 
       const announceFailure = useCallback((message) => {
         setFailure(message)
@@ -169,11 +251,15 @@ window.__ModuleLoader__.load({
         : activity === 'choose'
           ? '正在选择脚本…'
           : failure ?? `${label}（左键运行，右键选择脚本）`
+      // Visible text goes through the shared formatter: no "运行" prefix and
+      // at most 5 Han / 10 ASCII display units, with "..." on overflow. The
+      // full label stays in `title` / `aria-label` for tooltips and a11y.
+      const baseText = displayText(label)
       const buttonText = activity === 'run'
-        ? `${label}…`
+        ? `${baseText}…`
         : activity === 'choose'
-          ? '选择脚本…'
-          : failure === null ? label : `${label} · 失败`
+          ? displayText('选择脚本')
+          : failure === null ? baseText : `${baseText} · 失败`
 
       const button = h('button', {
         type: 'button',

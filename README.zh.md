@@ -2,27 +2,38 @@
 
 在会话头部的“更多操作”按钮左侧加一个固定按钮。点击后直接运行配置好的本地 `.bat`、`.cmd` 或 `.ps1` 脚本，不经过模型；命令的生命周期和输出会在会话中显示为一条命令结果卡片。
 
-## 安装
-
-在 DSH 的插件页添加 `github:wardenlzr/dsh-run-script-button`，或使用命令行：
-
-```sh
-dsh plugin --profile desktop add github:wardenlzr/dsh-run-script-button
-```
-
-需要 DSH 0.2.2-rc.5 或更新的 0.2.x，且仅支持 Windows。当前通过 GitHub 源码安装，尚未发布到 npm。
-
 ## 使用
 
 1. 打开一个有对话的会话，按钮出现在头部右上角、`⋯` 更多操作旁边。
 2. **左键**点击按钮，DSH 会执行 `/run-script` 命令并在本地启动脚本。
-3. **右键**点击按钮，会在宿主桌面弹出系统的文件选择框（只列出 `.bat` / `.cmd` / `.ps1`），并从**当前会话的工作目录（当前工作区目录）**打开；选中脚本后，`script` 会自动改为该路径、`label` 会自动改为“运行 <文件名>”，并在按钮上立即生效。
+3. **右键**点击按钮，会在宿主桌面弹出系统的文件选择框（只列出 `.bat` / `.cmd` / `.ps1`），并从**当前会话的工作目录（当前工作区目录）**打开；选中脚本后，该脚本会**只保存到当前工作区**，按钮文字改为文件名，并在按钮上立即生效。其他工作区不受影响。
 4. 脚本的退出码、输出和日志路径会出现在会话的命令结果卡片中。
 5. 脚本在等待窗口内没有退出时，按钮会回报“仍在运行”，脚本继续在后台执行；日志继续写入日志文件。
 
-默认绑定的是本包自带的示例脚本 `sample.ps1`，按钮文字为“运行 sample.ps1”。在测试完插件后请用右键选择你自己的脚本。
+默认绑定的是本包自带的示例脚本 `sample.ps1`，按钮文字只显示文件名（不含“运行”二字）。按钮文字最多显示 5 个汉字或 10 个英文字符，超出部分以 `...` 省略，完整名称仍在鼠标悬停提示和无障碍名称中显示。在测试完插件后请用右键选择你自己的脚本。
+
+### 按工作区独立配置
+
+每个工作区（以会话当前工作目录标识）可以有自己的脚本，互不影响：
+
+- 在某工作区右键选择的脚本只写入该工作区的记录，按钮文字和运行脚本都只对该工作区生效。
+- 切换到另一个工作区时，按钮会自动显示该工作区的脚本（若未单独配置则回退到全局默认），左键运行的也是该工作区的脚本。
+- 配置持久保存在 profile 中，重启 DSH 后仍然有效。
+- 可以在 `cordis.patch.yml` 的 `workspaces` 字段里按工作区目录直接编辑，例如：
+
+```yaml
+workspaces:
+  "D:\\Code\\1\\WardenHG":
+    script: "D:\\Code\\1\\WardenHG\\build_apk.bat"
+    label: "build_apk.bat"
+  "D:\\Code\\1\\Other":
+    script: "D:\\Code\\1\\Other\\test.ps1"
+    label: "test.ps1"
+```
 
 脚本选择器依赖 Windows PowerShell 和 WinForms，目前仅支持 Windows；文件对话框会在 DSH 宿主机的桌面上弹出。
+
+为了减少每次右键的等待，插件会在加载后预热并复用一个后台 PowerShell 选择器进程（PowerShell、WinForms 和前台按键辅助代码的初始化只发生一次）；每次右键只需向该进程发送一个请求。插件卸载时该进程会退出。若预热尚未完成或辅助进程不可用，会回退到冷启动的 PowerShell 选择方式，功能一致但那次会慢一些。
 
 ## 配置
 
@@ -30,9 +41,9 @@ dsh plugin --profile desktop add github:wardenlzr/dsh-run-script-button
 
 ```yaml
 - id: run-script-button
-  name: dsh-run-script-button
+  name: 'dsh-run-script-button'
   config:
-    label: 运行 emulator.bat
+    label: emulator.bat
     script: D:\My\emulator.bat
     waitMs: 1500
 ```
@@ -42,12 +53,13 @@ dsh plugin --profile desktop add github:wardenlzr/dsh-run-script-button
 | 字段 | 默认值 | 说明 |
 |---|---|---|
 | `enabled` | `true` | `false` 时隐藏按钮，并拒绝 `/run-script` 命令 |
-| `label` | `运行 sample.ps1` | 按钮文字，同时作为按钮的提示和可访问名称 |
+| `label` | `sample.ps1` | 按钮文字（不含“运行”前缀；最多 5 汉字/10 英文字符，超出用 `...`），完整值仍用于提示和可访问名称 |
 | `script` | `sample.ps1` | 脚本路径。支持 `%环境变量%`；相对路径解析到本插件目录；建议填绝对路径 |
 | `args` | 空 | 追加到脚本后面的参数；按空白分隔，支持简单双引号/单引号分组 |
 | `cwd` | 空 | 工作目录；留空时使用脚本所在目录 |
 | `waitMs` | `1500` | 点击后最多等多久获取退出码和输出；到时仍在运行就作为后台进程回报 |
 | `maxOutputChars` | `2000` | 命令结果中 stdout、stderr 各自最多显示的字符数（尾部截断） |
+| `workspaces` | `{}` | 每个工作区的 `{ script, label }` 覆盖，键为工作区目录路径；未配置的工作区回退到全局 `script` / `label` |
 
 支持的类型只有 `.bat`、`.cmd`、`.ps1`。`.ps1` 通过 Windows PowerShell 5.1 以 `-ExecutionPolicy Bypass -File` 运行；如果公司组策略强制脚本签名，会被系统拒绝，改为调用 `.bat` 包装脚本即可。
 

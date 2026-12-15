@@ -14,6 +14,7 @@
 import { spawn } from 'node:child_process'
 import { createWriteStream, mkdirSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
+import { createInterface } from 'node:readline'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import z from '@deepseek-ai/schemastery'
@@ -26,7 +27,7 @@ export const Config = z.object({
   /** Show the header button and allow the command to run. */
   enabled: z.boolean().default(true).volatile(),
   /** Text shown on the Session-header button. */
-  label: z.string().default('运行 sample.ps1').volatile(),
+  label: z.string().default('sample.ps1').volatile(),
   /** Absolute .bat/.cmd/.ps1 path, or a path relative to this plugin directory. */
   script: z.string().default('sample.ps1').volatile(),
   /** Extra command-line arguments, kept verbatim. */
@@ -37,6 +38,16 @@ export const Config = z.object({
   waitMs: z.number().default(1500).volatile(),
   /** Maximum characters of stdout/stderr included in the command result. */
   maxOutputChars: z.number().default(2000).volatile(),
+  /**
+   * Per-workspace script overrides, keyed by a normalized workspace directory
+   * path. Each entry carries its own `script` and `label`; workspaces that have
+   * no entry fall back to the global `script` / `label` above. Declared volatile
+   * so choosing a script in one workspace hot-updates without a restart.
+   */
+  workspaces: z.dict(z.object({
+    script: z.string(),
+    label: z.string(),
+  })).default({}).volatile(),
 })
 
 /** Required Host service. */
@@ -45,6 +56,8 @@ export const inject = ['commands']
 const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
 const LOG_DIR = join(tmpdir(), 'dsh-run-script-button')
 const CHOOSER_SCRIPT = join(PLUGIN_DIR, 'choose-script.ps1')
+const CHOOSER_SERVER_SCRIPT = join(PLUGIN_DIR, 'choose-script-server.ps1')
+const CHOOSER_SERVER_START_TIMEOUT_MS = 10000
 
 /** Read one config field, accepting either the volatile getter or a plain value. */
 function readField(config, key, fallback) {
@@ -62,12 +75,75 @@ function readConfig(config) {
   const maxChars = Number(readField(config, 'maxOutputChars', 2000))
   return {
     enabled: readField(config, 'enabled', true) !== false,
-    label: String(readField(config, 'label', '运行 sample.ps1')),
+    label: String(readField(config, 'label', 'sample.ps1')),
     script: String(readField(config, 'script', 'sample.ps1') ?? ''),
     args: String(readField(config, 'args', '') ?? ''),
     cwd: String(readField(config, 'cwd', '') ?? ''),
     waitMs: Number.isFinite(wait) ? Math.min(30000, Math.max(0, Math.round(wait))) : 1500,
     maxOutputChars: Number.isFinite(maxChars) ? Math.min(20000, Math.max(200, Math.round(maxChars))) : 2000,
+  }
+}
+
+/**
+ * Normalize a workspace directory path so the same workspace always maps to
+ * the same config key regardless of casing or a trailing separator on Windows.
+ */
+export function workspaceKey(directory) {
+  const raw = String(directory ?? '').trim()
+  if (raw === '') return ''
+  // Keep this identical to the Client's normalizeWorkspaceKey so the button
+  // label (computed in the browser) matches the script chosen by this Host.
+  const normalized = raw.replace(/[\\/]+$/, '')
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
+/** Read the per-workspace override table from config, tolerating volatile getters. */
+function readWorkspaceOverrides(config) {
+  const raw = readField(config, 'workspaces', {})
+  if (raw === null || typeof raw !== 'object') return {}
+  return raw
+}
+
+/** Read one workspace override (already-keyed or case-insensitive match). */
+export function readWorkspaceOverride(config, directory) {
+  const key = workspaceKey(directory)
+  if (key === '') return undefined
+  const table = readWorkspaceOverrides(config)
+  if (Object.prototype.hasOwnProperty.call(table, key)) return table[key]
+  if (process.platform === 'win32') {
+    const lowered = key.toLowerCase()
+    for (const [candidate, value] of Object.entries(table)) {
+      if (candidate.toLowerCase() === lowered) return value
+    }
+  }
+  return undefined
+}
+
+/**
+ * Resolve the effective script and label for a workspace. A workspace with its
+ * own override uses that; every other workspace inherits the global values.
+ */
+export function effectiveForWorkspace(config, directory, settings) {
+  const override = readWorkspaceOverride(config, directory)
+  if (override !== undefined && override !== null && typeof override === 'object') {
+    const script = String(override.script ?? '').trim()
+    const label = String(override.label ?? '').trim()
+    if (script !== '') {
+      return { script, label: label === '' ? basename(resolvePath(script)) : label }
+    }
+  }
+  return { script: settings.script, label: settings.label }
+}
+
+/** Read the invoker's current workspace directory, or '' when unavailable. */
+function readSessionWorkspace(ctx, invocation) {
+  const service = ctx.get('workingDirectory')
+  if (service === undefined || invocation?.agent?.session === undefined) return ''
+  try {
+    const directory = service.get(invocation.agent.session)
+    return typeof directory === 'string' && directory.trim() !== '' ? directory : ''
+  } catch {
+    return ''
   }
 }
 
@@ -153,12 +229,14 @@ function buildLaunch(scriptPath, args) {
 }
 
 /**
- * Open the native script picker.
+ * Fallback native script picker for the case where the warm helper cannot
+ * start. It pays the full PowerShell/WinForms startup cost but preserves the
+ * feature when the persistent helper is unavailable.
  * @param {string} initialDirectory - directory to open in, when available.
  * @returns {Promise<{kind: 'success', selectedPath?: string, cancelled?: boolean}|{kind: 'error', text: string}>}
  *   the selected path, a cancellation, or a dialog failure.
  */
-function chooseScriptViaDialog(initialDirectory) {
+function chooseScriptViaDialogOnce(initialDirectory) {
   return new Promise((resolveResult) => {
     if (process.platform !== 'win32') {
       resolveResult({ kind: 'error', text: '脚本选择器目前仅支持 Windows' })
@@ -212,6 +290,259 @@ function chooseScriptViaDialog(initialDirectory) {
       resolveResult({ kind: 'success', selectedPath })
     })
   })
+}
+
+/** Error used internally when the warm chooser is not available and the one-shot path should handle the click. */
+function chooserUnavailableError(message) {
+  const error = new Error(message)
+  error.code = 'CHOOSER_UNAVAILABLE'
+  return error
+}
+
+/** Encode one protocol field as base64 so paths never need shell/console quoting. */
+function encodeChooserText(text) {
+  return Buffer.from(String(text), 'utf8').toString('base64')
+}
+
+/** Decode one protocol field; malformed input is handled as an error by the caller. */
+function decodeChooserText(text) {
+  return Buffer.from(String(text), 'base64').toString('utf8')
+}
+
+/**
+ * A warm PowerShell process that keeps WinForms and the C# P/Invoke helper
+ * loaded between right-clicks. Spawning Windows PowerShell and initializing
+ * WinForms costs roughly 1.2s on every one-shot invocation; reusing a helper
+ * removes that cost from each click while keeping the real native file picker.
+ * Requests are serialized because a modal dialog can handle one selection at
+ * a time.
+ */
+class PersistentScriptChooser {
+  constructor() {
+    this.child = null
+    this.readyPromise = null
+    this.readyResolved = false
+    this.readyResolve = null
+    this.readyReject = null
+    this.pending = null
+    this.startTimer = null
+    this.lines = null
+    this.stderrChunks = []
+    this.disposed = false
+    this.queue = Promise.resolve()
+  }
+
+  /** Start (or reuse) the helper and return the promise that settles when it is ready. */
+  start() {
+    if (this.disposed) return Promise.reject(chooserUnavailableError('脚本选择器已关闭'))
+    if (this.child !== null) return this.readyPromise
+
+    this.stderrChunks = []
+    this.readyResolved = false
+    const child = spawn('powershell.exe', [
+      '-NoProfile',
+      '-NoLogo',
+      '-STA',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      CHOOSER_SERVER_SCRIPT,
+    ], {
+      cwd: PLUGIN_DIR,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    this.child = child
+    this.readyPromise = new Promise((resolve, reject) => {
+      this.readyResolve = resolve
+      this.readyReject = reject
+    })
+
+    this.startTimer = setTimeout(() => {
+      this.fail(child, chooserUnavailableError('脚本选择器启动超时'))
+    }, CHOOSER_SERVER_START_TIMEOUT_MS)
+    this.startTimer.unref?.()
+
+    this.lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
+    this.lines.on('line', line => this.handleLine(child, line))
+    child.stdout.on('error', () => {})
+    child.stderr.on('error', () => {})
+    child.stderr.on('data', chunk => this.stderrChunks.push(chunk))
+    child.stdin.on('error', (error) => {
+      const pending = this.pending
+      if (pending !== null && this.child === child) {
+        this.pending = null
+        pending.reject(chooserUnavailableError(`无法写入脚本选择器：${error.message}`))
+      }
+    })
+
+    child.on('error', (error) => {
+      this.fail(child, chooserUnavailableError(`无法启动脚本选择器：${error.message}`))
+    })
+    child.on('exit', (code, signal) => {
+      const detail = this.stderrText()
+      const reason = signal !== null ? `信号 ${signal}` : `退出码 ${code ?? '未知'}`
+      this.fail(child, chooserUnavailableError(`脚本选择器已退出（${reason}）${detail === '' ? '' : `：${detail}`}`))
+    })
+
+    // Keep the helper alive while the plugin is loaded, but never let its pipes
+    // prevent the Host process from exiting. The dispose hook stops it cleanly.
+    child.unref()
+    for (const stream of [child.stdin, child.stdout, child.stderr]) stream.unref?.()
+    return this.readyPromise
+  }
+
+  /** Return the last part of the helper's stderr for a useful failure message. */
+  stderrText() {
+    const text = decodeOutput(Buffer.concat(this.stderrChunks)).trim()
+    return text.length > 600 ? text.slice(-600) : text
+  }
+
+  /** Process one line of the helper protocol. */
+  handleLine(child, line) {
+    if (this.child !== child) return
+
+    if (line === 'DSH_CHOOSER_READY') {
+      if (this.readyResolved) return
+      this.readyResolved = true
+      if (this.startTimer !== null) {
+        clearTimeout(this.startTimer)
+        this.startTimer = null
+      }
+      const resolve = this.readyResolve
+      this.readyResolve = null
+      this.readyReject = null
+      resolve?.()
+      return
+    }
+
+    const pending = this.pending
+    if (pending === null) return
+
+    if (line === 'CANCEL') {
+      this.pending = null
+      pending.resolve({ kind: 'success', cancelled: true })
+      return
+    }
+    if (line.startsWith('OK ')) {
+      this.pending = null
+      pending.resolve({ kind: 'success', selectedPath: decodeChooserText(line.slice(3)).trim() })
+      return
+    }
+    if (line.startsWith('ERR ')) {
+      this.pending = null
+      pending.reject(new Error(decodeChooserText(line.slice(4)).trim() || '脚本选择器返回错误'))
+    }
+  }
+
+  /** Tear down a helper that failed to start or exited unexpectedly. */
+  fail(child, error) {
+    if (this.child !== child) return
+    this.child = null
+    this.readyResolved = false
+    if (this.startTimer !== null) {
+      clearTimeout(this.startTimer)
+      this.startTimer = null
+    }
+    if (this.lines !== null) {
+      this.lines.close()
+      this.lines = null
+    }
+    try { child.kill() } catch {}
+
+    const rejectReady = this.readyReject
+    this.readyResolve = null
+    this.readyReject = null
+    if (rejectReady !== null) rejectReady(error)
+
+    const pending = this.pending
+    this.pending = null
+    if (pending !== null) pending.reject(error)
+    this.readyPromise = null
+  }
+
+  /** Send one CHOOSE request once the helper has reported readiness. */
+  async perform(initialDirectory) {
+    await this.start()
+    if (this.pending !== null) throw chooserUnavailableError('脚本选择器正忙')
+    const child = this.child
+    if (child === null) throw chooserUnavailableError('脚本选择器不可用')
+
+    return await new Promise((resolve, reject) => {
+      this.pending = { resolve, reject }
+      const line = `CHOOSE ${encodeChooserText(initialDirectory)}\n`
+      child.stdin.write(line, (error) => {
+        if (!error) return
+        if (this.pending !== null && this.child === child) {
+          this.pending = null
+          reject(chooserUnavailableError(`无法写入脚本选择器：${error.message}`))
+        }
+      })
+    })
+  }
+
+  /** Serialize modal dialogs across the whole plugin instance. */
+  choose(initialDirectory) {
+    const next = this.queue.then(
+      () => this.perform(initialDirectory),
+      () => this.perform(initialDirectory),
+    )
+    this.queue = next.catch(() => {})
+    return next
+  }
+
+  /** Stop the helper when the plugin is disabled or unloaded. */
+  dispose() {
+    if (this.disposed) return
+    this.disposed = true
+    if (this.startTimer !== null) {
+      clearTimeout(this.startTimer)
+      this.startTimer = null
+    }
+    if (this.lines !== null) {
+      this.lines.close()
+      this.lines = null
+    }
+    const error = chooserUnavailableError('脚本选择器已关闭')
+    const pending = this.pending
+    this.pending = null
+    if (pending !== null) pending.reject(error)
+    const rejectReady = this.readyReject
+    this.readyResolve = null
+    this.readyReject = null
+    if (rejectReady !== null) rejectReady(error)
+
+    const child = this.child
+    this.child = null
+    this.readyPromise = null
+    if (child !== null) {
+      try { child.stdin.write('QUIT\n') } catch {}
+      try { child.kill() } catch {}
+    }
+  }
+}
+
+/**
+ * Open the native script picker. Reuse the warm helper when possible; fall
+ * back to a cold one-shot PowerShell process if it cannot start. The returned
+ * shape is shared by both paths so the command handler and client are
+ * unaffected.
+ * @param {PersistentScriptChooser} chooser - per-plugin-instance warm helper.
+ * @param {string} initialDirectory - directory to open in, when available.
+ */
+async function chooseScriptViaDialog(chooser, initialDirectory) {
+  if (process.platform !== 'win32') return { kind: 'error', text: '脚本选择器目前仅支持 Windows' }
+  try {
+    return await chooser.choose(initialDirectory)
+  } catch (error) {
+    if (error !== null && typeof error === 'object' && error.code === 'CHOOSER_UNAVAILABLE') {
+      return await chooseScriptViaDialogOnce(initialDirectory)
+    }
+    return {
+      kind: 'error',
+      text: `打开脚本选择器失败：${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
 }
 
 /**
@@ -327,6 +658,7 @@ function runScript(options) {
  * @param config - validated live configuration object.
  */
 export function apply(ctx, config) {
+  const chooser = new PersistentScriptChooser()
   ctx.effect(() => ctx.commands.register({
     name: 'run-script',
     description: '运行会话头部按钮配置的本地脚本',
@@ -334,17 +666,13 @@ export function apply(ctx, config) {
       const settings = readConfig(config)
       if (!settings.enabled) return { kind: 'error', text: '运行脚本按钮已禁用' }
       if (String(invocation?.rawInput ?? '').trim().toLowerCase() === 'choose') {
-        // Open in the invoker's current working directory (the Workspace
-        // directory), falling back to the current script's directory when that
-        // service is unavailable.
+        // The invoker's current workspace directory is both the picker's start
+        // folder and the key under which the chosen script is saved.
+        const workspaceDirectory = readSessionWorkspace(ctx, invocation)
         let initialDirectory = ''
-        const workingDirectoryService = ctx.get('workingDirectory')
-        if (workingDirectoryService !== undefined && invocation?.agent?.session !== undefined) {
+        if (workspaceDirectory !== '') {
           try {
-            const workspaceDirectory = workingDirectoryService.get(invocation.agent.session)
-            if (typeof workspaceDirectory === 'string' && workspaceDirectory !== '' && statSync(workspaceDirectory).isDirectory()) {
-              initialDirectory = workspaceDirectory
-            }
+            if (statSync(workspaceDirectory).isDirectory()) initialDirectory = workspaceDirectory
           } catch {}
         }
         if (initialDirectory === '') {
@@ -356,7 +684,7 @@ export function apply(ctx, config) {
             } catch {}
           }
         }
-        const picked = await chooseScriptViaDialog(initialDirectory)
+        const picked = await chooseScriptViaDialog(chooser, initialDirectory)
         if (picked.kind !== 'success') return picked
         if (picked.cancelled === true) return { kind: 'success', text: '已取消选择脚本' }
         const selectedPath = picked.selectedPath
@@ -365,21 +693,34 @@ export function apply(ctx, config) {
         if (entry === undefined || editor === undefined) {
           return { kind: 'error', text: `无法保存配置；请手动把 script 设为 ${selectedPath}` }
         }
+        const chosenLabel = basename(selectedPath)
+        const key = workspaceKey(workspaceDirectory)
         try {
-          await editor.edit(entry, current => ({
-            ...current,
-            script: selectedPath,
-            label: `运行 ${basename(selectedPath)}`,
-          }))
+          await editor.edit(entry, (current) => {
+            // With a known workspace, save ONLY under that workspace so other
+            // workspaces keep their own scripts. Without one, keep the legacy
+            // global behaviour for backwards compatibility.
+            if (key !== '') {
+              const previous = readWorkspaceOverrides(current)
+              const nextWorkspaces = { ...previous }
+              nextWorkspaces[key] = { script: selectedPath, label: chosenLabel }
+              return { ...current, workspaces: nextWorkspaces }
+            }
+            return { ...current, script: selectedPath, label: chosenLabel }
+          })
         } catch (error) {
           return {
             kind: 'error',
             text: `保存脚本配置失败：${error instanceof Error ? error.message : String(error)}`,
           }
         }
-        return { kind: 'success', text: `已配置脚本：${selectedPath}` }
+        const scope = key === '' ? '' : `（仅工作区 ${workspaceDirectory}）`
+        return { kind: 'success', text: `已配置脚本：${selectedPath}${scope}` }
       }
-      const scriptPath = resolvePath(settings.script)
+      // Left-click runs the effective script for the invoker's workspace.
+      const workspaceDirectory = readSessionWorkspace(ctx, invocation)
+      const effective = effectiveForWorkspace(config, workspaceDirectory, settings)
+      const scriptPath = resolvePath(effective.script)
       if (scriptPath === '') return { kind: 'error', text: '未配置脚本路径（script）' }
       try {
         if (!statSync(scriptPath).isFile()) {
@@ -407,4 +748,11 @@ export function apply(ctx, config) {
       })
     },
   }), 'run-script-button: command')
+
+  ctx.effect(() => {
+    if (process.platform === 'win32' && readConfig(config).enabled) {
+      chooser.start().catch(() => {})
+    }
+    return () => chooser.dispose()
+  }, 'run-script-button: chooser')
 }
