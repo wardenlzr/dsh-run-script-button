@@ -1,0 +1,75 @@
+# Run script button
+
+English | [中文](README.md)
+
+Adds a fixed button to the left of the session header's More actions button. Clicking it runs a configured local `.bat`, `.cmd`, or `.ps1` file without involving the model; the command lifecycle and output appear as a command result card in the conversation.
+
+## Usage
+
+1. Open a session that already has a conversation. The button appears at the top right, next to `⋯` More actions.
+2. **Left-click** it. DSH executes `/run-script` and starts the script on the local Host.
+3. **Right-click** it to open the native file picker on the host desktop (filtered to `.bat`, `.cmd`, and `.ps1`), starting in the current session's working directory (the current workspace directory). Choosing a script saves it **for the current workspace only** and changes the button label to the filename; the button updates immediately. Other workspaces are unaffected.
+4. The exit code, output, and log path appear in the conversation's command result card.
+5. If the script does not exit within the wait window, the card reports that it is still running and the script continues in the background while its log file keeps growing.
+
+The default configuration points at the bundled `sample.ps1`; the button shows only the filename (no "运行" prefix). Button text is capped at 5 Han characters or 10 English characters, with `...` for overflow; the full name remains in the tooltip and accessible name. Use the button's right-click picker to select your own script after trying it.
+
+### Per-workspace configuration
+
+Each workspace (identified by the session's working directory) can have its own script, independent of the others:
+
+- A script chosen by right-click is saved **only for the current workspace**; only that workspace's button label and run behavior change.
+- Switching to another workspace automatically shows that workspace's script (or the global default if it has none), and left-click runs that workspace's script.
+- Configuration is persisted in the profile and survives a DSH restart.
+- You can edit the `workspaces` field in `cordis.patch.yml` directly, keyed by workspace directory:
+
+```yaml
+workspaces:
+  "D:\\Code\\1\\WardenHG":
+    script: "D:\\Code\\1\\WardenHG\\build_apk.bat"
+    label: "build_apk.bat"
+  "D:\\Code\\1\\Other":
+    script: "D:\\Code\\1\\Other\\test.ps1"
+    label: "test.ps1"
+```
+
+The script picker relies on Windows PowerShell and WinForms and currently works on Windows only; the dialog opens on the desktop of the DSH host.
+
+To keep each right-click fast, the plugin pre-warms one background PowerShell chooser process after it loads (PowerShell, WinForms, and the foreground-key helper are initialized once), then sends it one request per click. That process exits when the plugin is unloaded. If pre-warming has not finished or the helper is unavailable, the plugin falls back to the cold one-shot PowerShell path; the feature still works, but that click can be slower.
+
+## Configuration
+
+The effective defaults live in this bundle's `cordis.patch.yml` (`id: run-script-button`); a fresh install does not create a separate profile-level `run-script-button` override row. Choosing a script from the button's right-click picker writes `script` and `label` into the profile's user layer through DSH's configuration editor, so no YAML editing is needed for those two fields. Edit the bundle patch directly, or add an override with the same id to the profile's `cordis.patch.yml` (overrides win):
+
+```yaml
+- id: run-script-button
+  name: 'dsh-run-script-button'
+  config:
+    label: emulator.bat
+    script: D:\My\emulator.bat
+    waitMs: 1500
+```
+
+These fields are declared volatile (DSH's configuration system can hot-update them). The plugin has no dedicated settings page: `script` and `label` can be set through the button's right-click picker, while `args`, `cwd`, `waitMs`, and the other fields are edited in YAML. After editing YAML, restart DSH if the change does not appear.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | `false` hides the button and refuses `/run-script` |
+| `label` | `sample.ps1` | Button text (no "运行" prefix; capped at 5 Han / 10 English chars with `...`), while the full value is still used for the tooltip and accessible name |
+| `script` | `sample.ps1` | Script path; supports `%ENV%`; relative paths resolve against this plugin directory. Prefer an absolute path |
+| `args` | empty | Extra arguments appended to the script; split on whitespace with simple quoting |
+| `cwd` | empty | Working directory; empty uses the script's directory |
+| `waitMs` | `1500` | How long a click waits for exit and output before reporting the process as running in the background |
+| `maxOutputChars` | `2000` | Maximum characters shown from stdout and from stderr (tail retained) |
+| `workspaces` | `{}` | Per-workspace `{ script, label }` overrides keyed by workspace directory; workspaces without an entry fall back to the global `script` / `label` |
+
+Only `.bat`, `.cmd`, and `.ps1` are supported. `.ps1` runs through Windows PowerShell 5.1 with `-ExecutionPolicy Bypass -File`; if group policy enforces signatures the system rejects it and a `.bat` wrapper is the workaround.
+
+## Behavior and boundaries
+
+- The button is a **direct user action**: it starts the script with the current Windows user's permissions, outside the Agent sandbox and permission approvals, and sends no model message. Anyone who can operate this DSH window (or call the session command interface) can trigger it through the button or by typing `/run-script`, and can open the chooser on the host desktop with `/run-script choose`; do not use it on a shared or untrusted DSH instance.
+- `args` is appended verbatim to the command line; in `.bat`/`.cmd` files `&`, `|`, `%VAR%`, and similar syntax is interpreted by `cmd.exe`. Only enter arguments you trust.
+- Script stdin is ignored; scripts must not wait for interactive input. Wrap programs that need input in a non-interactive batch or script.
+- Script output is logged under `%TEMP%\dsh-run-script-button\`, and the result card names the file. Logs are not pruned automatically.
+- Long-running scripts keep running after `waitMs`; the click itself waits only briefly. The button re-enables afterwards, and clicking again starts another instance. There is no stop button; make the script itself single-instance if needed.
+- The plugin does not change DSH approvals, model behaviour, or session data.

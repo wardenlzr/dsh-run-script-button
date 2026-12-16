@@ -1,25 +1,27 @@
-# Run script button
+# 运行脚本按钮
 
-Adds a fixed button to the left of the session header's More actions button. Clicking it runs a configured local `.bat`, `.cmd`, or `.ps1` file without involving the model; the command lifecycle and output appear as a command result card in the conversation.
+[English](README.en.md) | 中文
 
-## Usage
+在会话头部的“更多操作”按钮左侧加一个固定按钮。点击后直接运行配置好的本地 `.bat`、`.cmd` 或 `.ps1` 脚本，不经过模型；命令的生命周期和输出会在会话中显示为一条命令结果卡片。
 
-1. Open a session that already has a conversation. The button appears at the top right, next to `⋯` More actions.
-2. **Left-click** it. DSH executes `/run-script` and starts the script on the local Host.
-3. **Right-click** it to open the native file picker on the host desktop (filtered to `.bat`, `.cmd`, and `.ps1`), starting in the current session's working directory (the current workspace directory). Choosing a script saves it **for the current workspace only** and changes the button label to the filename; the button updates immediately. Other workspaces are unaffected.
-4. The exit code, output, and log path appear in the conversation's command result card.
-5. If the script does not exit within the wait window, the card reports that it is still running and the script continues in the background while its log file keeps growing.
+## 使用
 
-The default configuration points at the bundled `sample.ps1`; the button shows only the filename (no "运行" prefix). Button text is capped at 5 Han characters or 10 English characters, with `...` for overflow; the full name remains in the tooltip and accessible name. Use the button's right-click picker to select your own script after trying it.
+1. 打开一个有对话的会话，按钮出现在头部右上角、`⋯` 更多操作旁边。
+2. **左键**点击按钮，DSH 会执行 `/run-script` 命令并在本地启动脚本。
+3. **右键**点击按钮，会在宿主桌面弹出系统的文件选择框（只列出 `.bat` / `.cmd` / `.ps1`），并从**当前会话的工作目录（当前工作区目录）**打开；选中脚本后，该脚本会**只保存到当前工作区**，按钮文字改为文件名，并在按钮上立即生效。其他工作区不受影响。
+4. 脚本的退出码、输出和日志路径会出现在会话的命令结果卡片中。
+5. 脚本在等待窗口内没有退出时，按钮会回报“仍在运行”，脚本继续在后台执行；日志继续写入日志文件。
 
-### Per-workspace configuration
+默认绑定的是本包自带的示例脚本 `sample.ps1`，按钮文字只显示文件名（不含“运行”二字）。按钮文字最多显示 5 个汉字或 10 个英文字符，超出部分以 `...` 省略，完整名称仍在鼠标悬停提示和无障碍名称中显示。在测试完插件后请用右键选择你自己的脚本。
 
-Each workspace (identified by the session's working directory) can have its own script, independent of the others:
+### 按工作区独立配置
 
-- A script chosen by right-click is saved **only for the current workspace**; only that workspace's button label and run behavior change.
-- Switching to another workspace automatically shows that workspace's script (or the global default if it has none), and left-click runs that workspace's script.
-- Configuration is persisted in the profile and survives a DSH restart.
-- You can edit the `workspaces` field in `cordis.patch.yml` directly, keyed by workspace directory:
+每个工作区（以会话当前工作目录标识）可以有自己的脚本，互不影响：
+
+- 在某工作区右键选择的脚本只写入该工作区的记录，按钮文字和运行脚本都只对该工作区生效。
+- 切换到另一个工作区时，按钮会自动显示该工作区的脚本（若未单独配置则回退到全局默认），左键运行的也是该工作区的脚本。
+- 配置持久保存在 profile 中，重启 DSH 后仍然有效。
+- 可以在 `cordis.patch.yml` 的 `workspaces` 字段里按工作区目录直接编辑，例如：
 
 ```yaml
 workspaces:
@@ -31,13 +33,13 @@ workspaces:
     label: "test.ps1"
 ```
 
-The script picker relies on Windows PowerShell and WinForms and currently works on Windows only; the dialog opens on the desktop of the DSH host.
+脚本选择器依赖 Windows PowerShell 和 WinForms，目前仅支持 Windows；文件对话框会在 DSH 宿主机的桌面上弹出。
 
-To keep each right-click fast, the plugin pre-warms one background PowerShell chooser process after it loads (PowerShell, WinForms, and the foreground-key helper are initialized once), then sends it one request per click. That process exits when the plugin is unloaded. If pre-warming has not finished or the helper is unavailable, the plugin falls back to the cold one-shot PowerShell path; the feature still works, but that click can be slower.
+为了减少每次右键的等待，插件会在加载后预热并复用一个后台 PowerShell 选择器进程（PowerShell、WinForms 和前台按键辅助代码的初始化只发生一次）；每次右键只需向该进程发送一个请求。插件卸载时该进程会退出。若预热尚未完成或辅助进程不可用，会回退到冷启动的 PowerShell 选择方式，功能一致但那次会慢一些。
 
-## Configuration
+## 配置
 
-The effective defaults live in this bundle's `cordis.patch.yml` (`id: run-script-button`); a fresh install does not create a separate profile-level `run-script-button` override row. Choosing a script from the button's right-click picker writes `script` and `label` into the profile's user layer through DSH's configuration editor, so no YAML editing is needed for those two fields. Edit the bundle patch directly, or add an override with the same id to the profile's `cordis.patch.yml` (overrides win):
+当前生效的默认值在本包自己的 `cordis.patch.yml` 中（`id: run-script-button` 那一行）；首次安装到 profile 时并不会额外生成 profile 级的 `run-script-button` 覆盖行。通过按钮右键选择脚本后，插件会通过 DSH 的配置编辑机制把 `script` 和 `label` 写入 profile 的用户层覆盖，不需要手工编辑。也可以直接改本包的 `cordis.patch.yml`，或在 profile 的 `cordis.patch.yml` 中增加同 id 的覆盖项（覆盖层优先）：
 
 ```yaml
 - id: run-script-button
@@ -48,26 +50,35 @@ The effective defaults live in this bundle's `cordis.patch.yml` (`id: run-script
     waitMs: 1500
 ```
 
-These fields are declared volatile (DSH's configuration system can hot-update them). The plugin has no dedicated settings page: `script` and `label` can be set through the button's right-click picker, while `args`, `cwd`, `waitMs`, and the other fields are edited in YAML. After editing YAML, restart DSH if the change does not appear.
+这些字段声明为 volatile（DSH 的配置系统支持热更新）。本插件没有单独的设置页：脚本和按钮文字可通过按钮右键写入，其余字段（参数、工作目录、等待时间等）请直接编辑 YAML。直接编辑 YAML 后，如果不确定有没有立即生效，重启一次 DSH 即可。
 
-| Field | Default | Meaning |
+| 字段 | 默认值 | 说明 |
 |---|---|---|
-| `enabled` | `true` | `false` hides the button and refuses `/run-script` |
-| `label` | `sample.ps1` | Button text (no "运行" prefix; capped at 5 Han / 10 English chars with `...`), while the full value is still used for the tooltip and accessible name |
-| `script` | `sample.ps1` | Script path; supports `%ENV%`; relative paths resolve against this plugin directory. Prefer an absolute path |
-| `args` | empty | Extra arguments appended to the script; split on whitespace with simple quoting |
-| `cwd` | empty | Working directory; empty uses the script's directory |
-| `waitMs` | `1500` | How long a click waits for exit and output before reporting the process as running in the background |
-| `maxOutputChars` | `2000` | Maximum characters shown from stdout and from stderr (tail retained) |
-| `workspaces` | `{}` | Per-workspace `{ script, label }` overrides keyed by workspace directory; workspaces without an entry fall back to the global `script` / `label` |
+| `enabled` | `true` | `false` 时隐藏按钮，并拒绝 `/run-script` 命令 |
+| `label` | `sample.ps1` | 按钮文字（不含“运行”前缀；最多 5 汉字/10 英文字符，超出用 `...`），完整值仍用于提示和可访问名称 |
+| `script` | `sample.ps1` | 脚本路径。支持 `%环境变量%`；相对路径解析到本插件目录；建议填绝对路径 |
+| `args` | 空 | 追加到脚本后面的参数；按空白分隔，支持简单双引号/单引号分组 |
+| `cwd` | 空 | 工作目录；留空时使用脚本所在目录 |
+| `waitMs` | `1500` | 点击后最多等多久获取退出码和输出；到时仍在运行就作为后台进程回报 |
+| `maxOutputChars` | `2000` | 命令结果中 stdout、stderr 各自最多显示的字符数（尾部截断） |
+| `workspaces` | `{}` | 每个工作区的 `{ script, label }` 覆盖，键为工作区目录路径；未配置的工作区回退到全局 `script` / `label` |
 
-Only `.bat`, `.cmd`, and `.ps1` are supported. `.ps1` runs through Windows PowerShell 5.1 with `-ExecutionPolicy Bypass -File`; if group policy enforces signatures the system rejects it and a `.bat` wrapper is the workaround.
+支持的类型只有 `.bat`、`.cmd`、`.ps1`。`.ps1` 通过 Windows PowerShell 5.1 以 `-ExecutionPolicy Bypass -File` 运行；如果公司组策略强制脚本签名，会被系统拒绝，改为调用 `.bat` 包装脚本即可。
 
-## Behavior and boundaries
+## 运行方式与边界
 
-- The button is a **direct user action**: it starts the script with the current Windows user's permissions, outside the Agent sandbox and permission approvals, and sends no model message. Anyone who can operate this DSH window (or call the session command interface) can trigger it through the button or by typing `/run-script`, and can open the chooser on the host desktop with `/run-script choose`; do not use it on a shared or untrusted DSH instance.
-- `args` is appended verbatim to the command line; in `.bat`/`.cmd` files `&`, `|`, `%VAR%`, and similar syntax is interpreted by `cmd.exe`. Only enter arguments you trust.
-- Script stdin is ignored; scripts must not wait for interactive input. Wrap programs that need input in a non-interactive batch or script.
-- Script output is logged under `%TEMP%\dsh-run-script-button\`, and the result card names the file. Logs are not pruned automatically.
-- Long-running scripts keep running after `waitMs`; the click itself waits only briefly. The button re-enables afterwards, and clicking again starts another instance. There is no stop button; make the script itself single-instance if needed.
-- The plugin does not change DSH approvals, model behaviour, or session data.
+- 按钮是**用户直接操作**：命令在 Host 进程以当前 Windows 用户权限启动脚本，不经过 Agent 的沙箱或权限审批，也不会给模型发消息。任何能操作这个 DSH 窗口（或能调用该会话命令接口）的人都能通过按钮或输入 `/run-script` 触发它，也能用 `/run-script choose` 在宿主桌面弹出选择框，请不要在共享或不可信的 DSH 实例上使用。
+- `args` 会原样拼到命令后面，`.bat/.cmd` 中 `&`、`|`、`%VAR%` 等会被 `cmd.exe` 解释；请只填自己信任的参数。
+- 脚本的 stdin 被忽略，脚本不要等待交互输入；需要输入的程序请用 `.bat` 包一层或改成非交互方式。
+- 脚本输出会写入 `%TEMP%\dsh-run-script-button\` 下的日志文件，命令结果卡片会给出该路径。日志不会自动清理。
+- 如果脚本长期运行（开发服务器、模拟器等），`waitMs` 之后会返回“仍在运行”，脚本保持运行；点击后的等待很短。此时按钮恢复可点，再点一次会再启动一个实例，本插件没有停止按钮；需要防重请让脚本自己处理。
+- 本插件不修改 DSH 的审批、模型或会话数据。
+
+## 文件
+
+- `index.js`：Host 端命令注册与脚本启动逻辑
+- `client.js`：会话头部按钮的浏览器端实现
+- `cordis.patch.yml`：插件行与默认配置
+- `sample.ps1`：示例脚本
+- `choose-script.ps1`：右键选择脚本时弹出的 Windows 文件选择框
+- `locale/`、`icon.svg`：插件列表展示元数据
