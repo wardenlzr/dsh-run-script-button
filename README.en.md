@@ -4,6 +4,10 @@ English | [中文](README.md)
 
 Adds a fixed button to the left of the session header's More actions button. Clicking it runs a configured local `.bat`, `.cmd`, or `.ps1` file without involving the model; the command lifecycle and output appear as a command result card in the conversation.
 
+## Compatibility
+
+Requires DSH 0.2.2-rc.5 or newer. Tested on DSH 0.3.0-rc.2; the declared range is `>=0.2.2-rc.5 <0.4.0-0`.
+
 ## Usage
 
 1. Open a session that already has a conversation. The button appears at the top right, next to `⋯` More actions.
