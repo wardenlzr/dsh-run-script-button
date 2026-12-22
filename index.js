@@ -12,7 +12,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { closeSync, createWriteStream, mkdirSync, openSync, readSync, statSync } from 'node:fs'
+import { closeSync, createWriteStream, mkdirSync, openSync, readdirSync, readSync, statSync, unlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
@@ -63,6 +63,7 @@ const CHOOSER_SERVER_START_TIMEOUT_MS = 10000
 const MAX_TAIL_BYTES = 512 * 1024
 const MAX_TAIL_LINES = 100
 const MAX_REMEMBERED_RUNS = 200
+const MAX_LOG_FILES = 5
 
 /** Read one config field, accepting either the volatile getter or a plain value. */
 function readField(config, key, fallback) {
@@ -237,6 +238,54 @@ function validLogName(name) {
     && name.length <= 255
     && !/[\\/]/.test(name)
     && /^[A-Za-z0-9._-]+\.log$/.test(name)
+}
+
+/**
+ * Keep the newest plugin logs and remove older ones. Logs belonging to a
+ * script that is still running are always kept so the live tail can continue
+ * reading them; they are reconsidered after the process exits.
+ * @param {Map<string, {running?: boolean}>|undefined} runs - in-memory run states.
+ * @param {string} directory - log directory (injectable for tests).
+ * @returns {number} number of log files removed.
+ */
+export function pruneOldLogs(runs, directory = LOG_DIR) {
+  let entries
+  try {
+    entries = readdirSync(directory, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  const files = []
+  for (const entry of entries) {
+    // Do not follow links or touch anything that was not created by this plugin.
+    if (!entry.isFile() || !validLogName(entry.name)) continue
+    const filePath = join(directory, entry.name)
+    try {
+      const info = statSync(filePath)
+      if (!info.isFile()) continue
+      files.push({ name: entry.name, path: filePath, mtimeMs: info.mtimeMs })
+    } catch {
+      // A log may disappear concurrently; there is nothing to prune then.
+    }
+  }
+  files.sort((left, right) => right.mtimeMs - left.mtimeMs || right.name.localeCompare(left.name))
+  const keep = new Set(files.slice(0, MAX_LOG_FILES).map(file => file.name))
+  if (runs instanceof Map) {
+    for (const [name, state] of runs) {
+      if (state?.running === true) keep.add(name)
+    }
+  }
+  let removed = 0
+  for (const file of files) {
+    if (keep.has(file.name)) continue
+    try {
+      unlinkSync(file.path)
+      removed += 1
+    } catch {
+      // Never fail a script run because an old log cannot be deleted.
+    }
+  }
+  return removed
 }
 
 /** Serve the bounded tail of one run log to the custom command row. */
@@ -674,6 +723,8 @@ function runScript(options) {
       logPath = join(LOG_DIR, `${safeName}-${stamp()}.log`)
       logStream = createWriteStream(logPath, { flags: 'a' })
       logStream.on('error', () => { logStream = undefined })
+      logStream.on('open', () => pruneOldLogs(runs))
+      logStream.on('finish', () => pruneOldLogs(runs))
       logStream.write(`[${new Date().toISOString()}] ${launch.file} ${launch.arguments.join(' ')}\n`)
       logStream.write(`cwd: ${cwd}\n\n`)
       if (runs instanceof Map) {
@@ -797,6 +848,7 @@ function runScript(options) {
 export function apply(ctx, config) {
   const chooser = new PersistentScriptChooser()
   const runs = new Map()
+  pruneOldLogs(runs)
   ctx.effect(() => ctx.commands.register({
     name: 'run-script',
     description: '运行会话头部按钮配置的本地脚本',

@@ -1,7 +1,7 @@
 {
   "name": "dsh-run-script-button",
-  "version": "0.3.0",
-  "description": "Adds a one-click session-header button that runs a configured local .bat, .cmd, or .ps1 script on Windows, with live log tails, fast right-click script selection, and per-workspace scripts.",
+  "version": "0.4.0",
+  "description": "Adds a one-click session-header button that runs a configured local .bat, .cmd, or .ps1 script on Windows, with live log tails, automatic five-log retention, fast right-click script selection, and per-workspace scripts.",
   "author": "wardenlzr",
   "license": "MIT",
   "homepage": "https://github.com/wardenlzr/dsh-run-script-button#readme",

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Run script button",
-    "description": "Adds a one-click button beside the session header's More actions menu that runs a configured local .bat, .cmd, or .ps1 script. A running result card shows and refreshes the last lines of its log; the button label, script path, arguments, working directory, wait time, and tail line count are configuration fields."
+    "description": "Adds a one-click button beside the session header's More actions menu that runs a configured local .bat, .cmd, or .ps1 script. A running result card shows and refreshes the last lines of its log, and the log directory keeps only the newest 5 files; the button label, script path, arguments, working directory, wait time, and tail line count are configuration fields."
   }
 }
