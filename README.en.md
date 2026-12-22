@@ -41,6 +41,10 @@ The script picker relies on Windows PowerShell and WinForms and currently works 
 
 To keep each right-click fast, the plugin pre-warms one background PowerShell chooser process after it loads (PowerShell, WinForms, and the foreground-key helper are initialized once), then sends it one request per click. That process exits when the plugin is unloaded. If pre-warming has not finished or the helper is unavailable, the plugin falls back to the cold one-shot PowerShell path; the feature still works, but that click can be slower.
 
+### Android build script reference (`build_apk.bat`)
+
+For a practical Android `build_apk.bat` example with a line-by-line explanation, see my blog post: [Dissecting an Android one-click build script: the pitfalls behind every line](https://blog.csdn.net/qq_30878303/article/details/167471360). It covers pinning the JDK, Android SDK, and Gradle paths, debug/release builds, copying APKs, and installing them automatically with `adb install`. Adjust the paths to match your own environment.
+
 ## Configuration
 
 The effective defaults live in this bundle's `cordis.patch.yml` (`id: run-script-button`); a fresh install does not create a separate profile-level `run-script-button` override row. Choosing a script from the button's right-click picker writes `script` and `label` into the profile's user layer through DSH's configuration editor, so no YAML editing is needed for those two fields. Edit the bundle patch directly, or add an override with the same id to the profile's `cordis.patch.yml` (overrides win):

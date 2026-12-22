@@ -41,6 +41,10 @@ workspaces:
 
 为了减少每次右键的等待，插件会在加载后预热并复用一个后台 PowerShell 选择器进程（PowerShell、WinForms 和前台按键辅助代码的初始化只发生一次）；每次右键只需向该进程发送一个请求。插件卸载时该进程会退出。若预热尚未完成或辅助进程不可用，会回退到冷启动的 PowerShell 选择方式，功能一致但那次会慢一些。
 
+### `build_apk.bat` Android 构建脚本参考
+
+如果需要编写一个可用于 Android 项目的 `build_apk.bat`，可以参考本人博客的实战示例：[拆解一个 Android 一键构建脚本：每一行都在填坑](https://blog.csdn.net/qq_30878303/article/details/167471360)。文章逐行解释了固定 JDK、Android SDK 和 Gradle 路径、构建 debug/release、拷贝 APK 以及用 `adb install` 自动安装等做法；请按自己的环境修改脚本中的路径。
+
 ## 配置
 
 当前生效的默认值在本包自己的 `cordis.patch.yml` 中（`id: run-script-button` 那一行）；首次安装到 profile 时并不会额外生成 profile 级的 `run-script-button` 覆盖行。通过按钮右键选择脚本后，插件会通过 DSH 的配置编辑机制把 `script` 和 `label` 写入 profile 的用户层覆盖，不需要手工编辑。也可以直接改本包的 `cordis.patch.yml`，或在 profile 的 `cordis.patch.yml` 中增加同 id 的覆盖项（覆盖层优先）：
