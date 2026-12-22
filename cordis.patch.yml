@@ -10,3 +10,4 @@
         label: sample.ps1
         script: sample.ps1
         waitMs: 1500
+        tailLines: 10

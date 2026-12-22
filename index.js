@@ -12,7 +12,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { createWriteStream, mkdirSync, statSync } from 'node:fs'
+import { closeSync, createWriteStream, mkdirSync, openSync, readSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
@@ -38,6 +38,8 @@ export const Config = z.object({
   waitMs: z.number().default(1500).volatile(),
   /** Maximum characters of stdout/stderr included in the command result. */
   maxOutputChars: z.number().default(2000).volatile(),
+  /** How many recent log lines the running card shows and keeps refreshing. */
+  tailLines: z.number().default(10).volatile(),
   /**
    * Per-workspace script overrides, keyed by a normalized workspace directory
    * path. Each entry carries its own `script` and `label`; workspaces that have
@@ -58,6 +60,9 @@ const LOG_DIR = join(tmpdir(), 'dsh-run-script-button')
 const CHOOSER_SCRIPT = join(PLUGIN_DIR, 'choose-script.ps1')
 const CHOOSER_SERVER_SCRIPT = join(PLUGIN_DIR, 'choose-script-server.ps1')
 const CHOOSER_SERVER_START_TIMEOUT_MS = 10000
+const MAX_TAIL_BYTES = 512 * 1024
+const MAX_TAIL_LINES = 100
+const MAX_REMEMBERED_RUNS = 200
 
 /** Read one config field, accepting either the volatile getter or a plain value. */
 function readField(config, key, fallback) {
@@ -73,6 +78,7 @@ function readField(config, key, fallback) {
 function readConfig(config) {
   const wait = Number(readField(config, 'waitMs', 1500))
   const maxChars = Number(readField(config, 'maxOutputChars', 2000))
+  const tail = Number(readField(config, 'tailLines', 10))
   return {
     enabled: readField(config, 'enabled', true) !== false,
     label: String(readField(config, 'label', 'sample.ps1')),
@@ -81,6 +87,7 @@ function readConfig(config) {
     cwd: String(readField(config, 'cwd', '') ?? ''),
     waitMs: Number.isFinite(wait) ? Math.min(30000, Math.max(0, Math.round(wait))) : 1500,
     maxOutputChars: Number.isFinite(maxChars) ? Math.min(20000, Math.max(200, Math.round(maxChars))) : 2000,
+    tailLines: Number.isFinite(tail) ? Math.min(MAX_TAIL_LINES, Math.max(1, Math.round(tail))) : 10,
   }
 }
 
@@ -189,6 +196,99 @@ function decodeOutput(buffer) {
       return new TextDecoder('utf-8').decode(buffer)
     }
   }
+}
+
+/** Read the last `maxLines` non-empty lines from a UTF-8/GBK script log. */
+function readLogTail(logPath, maxLines) {
+  if (typeof logPath !== 'string' || logPath === '') return []
+  try {
+    const size = statSync(logPath).size
+    if (size <= 0) return []
+    const start = Math.max(0, size - MAX_TAIL_BYTES)
+    const length = size - start
+    const buffer = Buffer.alloc(length)
+    const fd = openSync(logPath, 'r')
+    let bytesRead = 0
+    try {
+      bytesRead = readSync(fd, buffer, 0, length, start)
+    } finally {
+      closeSync(fd)
+    }
+    let slice = buffer.subarray(0, bytesRead)
+    if (start > 0) {
+      // A tail read can start in the middle of a line or even a multi-byte
+      // character. Drop that first partial line at the byte level so the
+      // decoder only ever sees complete lines.
+      const firstNewline = slice.indexOf(0x0A)
+      if (firstNewline >= 0) slice = slice.subarray(firstNewline + 1)
+    }
+    const lines = decodeOutput(slice).replace(/\r\n?/g, '\n').split('\n')
+    while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop()
+    return lines.slice(-Math.max(1, maxLines))
+  } catch {
+    return []
+  }
+}
+
+/** Only logs this plugin created in its own temp directory may be queried. */
+function validLogName(name) {
+  return typeof name === 'string'
+    && name.length > 4
+    && name.length <= 255
+    && !/[\\/]/.test(name)
+    && /^[A-Za-z0-9._-]+\.log$/.test(name)
+}
+
+/** Serve the bounded tail of one run log to the custom command row. */
+function serveLogTail(request, response, runs, config) {
+  const reply = (status, payload, extraHeaders = {}) => {
+    response.writeHead(status, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      ...extraHeaders,
+    })
+    response.end(JSON.stringify(payload))
+  }
+  if (request.method !== 'GET') {
+    reply(405, { ok: false, error: 'method not allowed' }, { allow: 'GET' })
+    return
+  }
+  let logName = ''
+  try {
+    logName = new URL(request.url ?? '/', 'http://localhost').searchParams.get('log') ?? ''
+  } catch {
+    // Treated as an invalid log name below.
+  }
+  if (!validLogName(logName)) {
+    reply(400, { ok: false, error: 'invalid log name' })
+    return
+  }
+  const logPath = resolve(LOG_DIR, logName)
+  if (dirname(logPath) !== resolve(LOG_DIR)) {
+    reply(400, { ok: false, error: 'invalid log name' })
+    return
+  }
+  let stat
+  try {
+    stat = statSync(logPath)
+    if (!stat.isFile()) throw new Error('not a file')
+  } catch {
+    reply(404, { ok: false, error: 'log not found' })
+    return
+  }
+  const settings = readConfig(config)
+  const run = runs instanceof Map ? runs.get(logName) : undefined
+  reply(200, {
+    ok: true,
+    log: logName,
+    running: run?.running === true,
+    exitCode: Number.isInteger(run?.exitCode) ? run.exitCode : null,
+    signal: typeof run?.signal === 'string' ? run.signal : null,
+    lineCount: settings.tailLines,
+    lines: readLogTail(logPath, settings.tailLines),
+    size: stat.size,
+    modifiedAt: stat.mtimeMs,
+  })
 }
 
 /** Return enough of the tail to stay within the configured character budget. */
@@ -552,7 +652,10 @@ async function chooseScriptViaDialog(chooser, initialDirectory) {
  * @returns {Promise<{kind: 'success'|'error', text: string}>} command result for the UI.
  */
 function runScript(options) {
-  const { scriptPath, args, cwd, waitMs, maxOutputChars } = options
+  const { scriptPath, args, cwd, waitMs, maxOutputChars, runs } = options
+  const tailLines = Number.isFinite(Number(options.tailLines))
+    ? Math.min(MAX_TAIL_LINES, Math.max(1, Math.round(Number(options.tailLines))))
+    : 10
   return new Promise((resolveResult) => {
     let launch
     try {
@@ -564,6 +667,7 @@ function runScript(options) {
 
     let logStream
     let logPath = ''
+    let runState
     try {
       mkdirSync(LOG_DIR, { recursive: true })
       const safeName = basename(scriptPath).replace(/[^\w.-]+/g, '_').slice(0, 60)
@@ -572,6 +676,24 @@ function runScript(options) {
       logStream.on('error', () => { logStream = undefined })
       logStream.write(`[${new Date().toISOString()}] ${launch.file} ${launch.arguments.join(' ')}\n`)
       logStream.write(`cwd: ${cwd}\n\n`)
+      if (runs instanceof Map) {
+        runState = {
+          logPath,
+          running: true,
+          exitCode: null,
+          signal: null,
+          startedAt: Date.now(),
+        }
+        runs.set(basename(logPath), runState)
+        if (runs.size > MAX_REMEMBERED_RUNS) {
+          for (const [key, state] of runs) {
+            if (state.running !== true) {
+              runs.delete(key)
+              break
+            }
+          }
+        }
+      }
     } catch {
       logStream = undefined
     }
@@ -612,11 +734,21 @@ function runScript(options) {
     }
 
     child.on('error', (error) => {
+      if (runState !== undefined) {
+        runState.running = false
+        runState.finishedAt = Date.now()
+      }
       if (logStream !== undefined) logStream.end()
       finish({ kind: 'error', text: `启动 ${basename(scriptPath)} 失败：${error.message}${logPath === '' ? '' : `\n日志：${logPath}`}` })
     })
 
     child.on('close', (code, signal) => {
+      if (runState !== undefined) {
+        runState.running = false
+        runState.exitCode = code
+        runState.signal = signal
+        runState.finishedAt = Date.now()
+      }
       // Close the log after the child's streams end. A click that timed out
       // has already settled its result; this still finishes the background
       // process's log without touching that result.
@@ -646,6 +778,11 @@ function runScript(options) {
         child.unref()
         const sections = [`已启动 ${basename(scriptPath)}（PID ${child.pid ?? '未知'}），仍在运行`]
         if (logPath !== '') sections.push(`日志：${logPath}`)
+        const tail = readLogTail(logPath, tailLines)
+        if (tail.length > 0) {
+          sections.push(`最近日志（最后 ${tailLines} 行）：`)
+          sections.push(tail.join('\n'))
+        }
         finish({ kind: 'success', text: sections.join('\n') })
       }, waitMs)
     })
@@ -659,6 +796,7 @@ function runScript(options) {
  */
 export function apply(ctx, config) {
   const chooser = new PersistentScriptChooser()
+  const runs = new Map()
   ctx.effect(() => ctx.commands.register({
     name: 'run-script',
     description: '运行会话头部按钮配置的本地脚本',
@@ -745,9 +883,20 @@ export function apply(ctx, config) {
         cwd: workingDirectory,
         waitMs: settings.waitMs,
         maxOutputChars: settings.maxOutputChars,
+        tailLines: settings.tailLines,
+        runs,
       })
     },
   }), 'run-script-button: command')
+
+  ctx.inject(['webServer'], (scoped) => {
+    scoped.effect(() => scoped.webServer.register({
+      kind: 'exact',
+      path: '/api/run-script-button/tail',
+      auth: 'required',
+      handler: (request, response) => serveLogTail(request, response, runs, config),
+    }), 'run-script-button: tail route')
+  })
 
   ctx.effect(() => {
     if (process.platform === 'win32' && readConfig(config).enabled) {

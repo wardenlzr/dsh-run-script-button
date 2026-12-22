@@ -2,7 +2,7 @@
 
 English | [中文](README.md)
 
-Adds a fixed button to the left of the session header's More actions button. Clicking it runs a configured local `.bat`, `.cmd`, or `.ps1` file without involving the model; the command lifecycle and output appear as a command result card in the conversation.
+Adds a fixed button to the left of the session header's More actions button. Clicking it runs a configured local `.bat`, `.cmd`, or `.ps1` file without involving the model; the command lifecycle and output appear as a command result card in the conversation. A running card directly shows the last 10 log lines and keeps refreshing them while the script runs.
 
 ## Compatibility
 
@@ -14,7 +14,7 @@ Requires DSH 0.2.2-rc.5 or newer. Tested on DSH 0.3.0-rc.2; the declared range i
 2. **Left-click** it. DSH executes `/run-script` and starts the script on the local Host.
 3. **Right-click** it to open the native file picker on the host desktop (filtered to `.bat`, `.cmd`, and `.ps1`), starting in the current session's working directory (the current workspace directory). Choosing a script saves it **for the current workspace only** and changes the button label to the filename; the button updates immediately. Other workspaces are unaffected.
 4. The exit code, output, and log path appear in the conversation's command result card.
-5. If the script does not exit within the wait window, the card reports that it is still running and the script continues in the background while its log file keeps growing.
+5. If the script does not exit within the wait window, the card reports that it is still running and the script continues in the background while its log file keeps growing. The card then shows the last 10 log lines, refreshes them about once a second while the process runs, and keeps the final 10-line tail plus the exit code after the process exits.
 
 The default configuration points at the bundled `sample.ps1`; the button shows only the filename (no "运行" prefix). Button text is capped at 5 Han characters or 10 English characters, with `...` for overflow; the full name remains in the tooltip and accessible name. Use the button's right-click picker to select your own script after trying it.
 
@@ -65,6 +65,7 @@ These fields are declared volatile (DSH's configuration system can hot-update th
 | `cwd` | empty | Working directory; empty uses the script's directory |
 | `waitMs` | `1500` | How long a click waits for exit and output before reporting the process as running in the background |
 | `maxOutputChars` | `2000` | Maximum characters shown from stdout and from stderr (tail retained) |
+| `tailLines` | `10` | Number of recent log lines the running card shows and keeps refreshing (1–100) |
 | `workspaces` | `{}` | Per-workspace `{ script, label }` overrides keyed by workspace directory; workspaces without an entry fall back to the global `script` / `label` |
 
 Only `.bat`, `.cmd`, and `.ps1` are supported. `.ps1` runs through Windows PowerShell 5.1 with `-ExecutionPolicy Bypass -File`; if group policy enforces signatures the system rejects it and a `.bat` wrapper is the workaround.
@@ -74,6 +75,7 @@ Only `.bat`, `.cmd`, and `.ps1` are supported. `.ps1` runs through Windows Power
 - The button is a **direct user action**: it starts the script with the current Windows user's permissions, outside the Agent sandbox and permission approvals, and sends no model message. Anyone who can operate this DSH window (or call the session command interface) can trigger it through the button or by typing `/run-script`, and can open the chooser on the host desktop with `/run-script choose`; do not use it on a shared or untrusted DSH instance.
 - `args` is appended verbatim to the command line; in `.bat`/`.cmd` files `&`, `|`, `%VAR%`, and similar syntax is interpreted by `cmd.exe`. Only enter arguments you trust.
 - Script stdin is ignored; scripts must not wait for interactive input. Wrap programs that need input in a non-interactive batch or script.
-- Script output is logged under `%TEMP%\dsh-run-script-button\`, and the result card names the file. Logs are not pruned automatically.
+- Script output is logged under `%TEMP%\dsh-run-script-button\`, and the result card names the file and shows the tail of the log. Logs are not pruned automatically.
 - Long-running scripts keep running after `waitMs`; the click itself waits only briefly. The button re-enables afterwards, and clicking again starts another instance. There is no stop button; make the script itself single-instance if needed.
+- A running card refreshes its log tail through DSH's authenticated read-only route. The route accepts only `.log` filenames this plugin created inside its own temp directory, and polling stops when the process exits. After a plugin reload or DSH restart, an old card can still read the final log tail, but the process's in-memory status is no longer available.
 - The plugin does not change DSH approvals, model behaviour, or session data.

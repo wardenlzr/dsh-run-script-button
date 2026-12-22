@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useRef, useState, useSyncExternalStore } = React
+    const { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } = React
 
     const SETTINGS_NAMESPACE = 'run-script-button'
     const RUN_COMMAND = '/run-script'
@@ -115,6 +115,239 @@ window.__ModuleLoader__.load({
         'aria-hidden': true,
         style: { flex: 'none', display: 'block' },
       }, h('path', { d: 'M5.2 3.3 12.6 8l-7.4 4.7z', fill: 'currentColor' }))
+    }
+
+    const TAIL_POLL_MS = 1000
+    const TAIL_RETRY_MS = 2000
+    const TAIL_MAX_FAILURES = 3
+    const TAIL_AUTO_OPEN_WINDOW_MS = 10 * 60 * 1000
+
+    /** Read the log path and initial tail that the Host embeds in a running result. */
+    function parseRunOutcome(text) {
+      const value = String(text ?? '')
+      const lines = value.split(/\r?\n/)
+      let logPath = ''
+      let lineCount = 0
+      let tailLines = []
+      for (let index = 0; index < lines.length; index += 1) {
+        const line = lines[index]
+        if (line.startsWith('日志：') || line.startsWith('日志:')) logPath = line.slice(3).trim()
+        const heading = line.match(/^最近日志（最后\s*(\d+)\s*行）[：:]\s*$/)
+        if (heading !== null) {
+          lineCount = Number(heading[1])
+          tailLines = lines.slice(index + 1)
+          break
+        }
+      }
+      return {
+        logPath,
+        logName: logPath.split(/[\\/]/).pop() ?? '',
+        lineCount,
+        tailLines,
+        firstLine: lines[0] ?? '',
+        stillRunning: value.includes('仍在运行'),
+      }
+    }
+
+    function commandGlyph() {
+      return h('svg', {
+        width: 14,
+        height: 14,
+        viewBox: '0 0 16 16',
+        'aria-hidden': true,
+        style: { flex: 'none', display: 'block', marginRight: '6px' },
+      },
+      h('rect', { x: 1.5, y: 2.5, width: 13, height: 11, rx: 2, fill: 'none', stroke: 'currentColor', strokeWidth: 1.2 }),
+      h('path', { d: 'M5 6l2 2-2 2M8.5 10h3', fill: 'none', stroke: 'currentColor', strokeWidth: 1.2, strokeLinecap: 'round', strokeLinejoin: 'round' }))
+    }
+
+    function commandChevron(open) {
+      return h('svg', {
+        width: 14,
+        height: 14,
+        viewBox: '0 0 16 16',
+        'aria-hidden': true,
+        style: { flex: 'none', display: 'block', marginLeft: '6px', opacity: 0.7 },
+      }, h('path', {
+        d: open ? 'M4.5 6.25 8 9.75l3.5-3.5' : 'M6.25 4.5 9.75 8l-3.5 3.5',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.2,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+      }))
+    }
+
+    /**
+     * Custom renderer for the `run-script` command row. The command itself is
+     * still a normal one-shot DSH command; its Host half also exposes a
+     * read-only tail endpoint so this row can keep showing the last log lines
+     * while the script continues in the background.
+     */
+    function RunScriptCommandRow({ node }) {
+      const outcome = node?.outcome
+      const text = typeof outcome?.text === 'string' ? outcome.text : ''
+      const parsed = useMemo(() => parseRunOutcome(text), [text])
+      const [pollState, setPollState] = useState(null)
+      const [tailLines, setTailLines] = useState(null)
+      const [lineCount, setLineCount] = useState(0)
+      const [exitCode, setExitCode] = useState(null)
+      const [expanded, setExpanded] = useState(false)
+      const autoOpened = useRef(false)
+      const live = parsed.logName !== '' && parsed.stillRunning
+
+      useEffect(() => {
+        if (!live) return undefined
+        let cancelled = false
+        let failures = 0
+        let timer
+        const controller = new AbortController()
+        const url = new URL('api/run-script-button/tail', document.baseURI)
+        url.searchParams.set('log', parsed.logName)
+        const poll = async () => {
+          try {
+            const response = await fetch(url, {
+              cache: 'no-store',
+              credentials: 'same-origin',
+              signal: controller.signal,
+            })
+            if (!response.ok) throw new Error(`HTTP ${response.status}`)
+            const data = await response.json()
+            if (cancelled) return
+            if (data?.ok !== true) throw new Error('tail unavailable')
+            setTailLines(Array.isArray(data.lines) ? data.lines.map(String) : [])
+            setLineCount(Number.isFinite(data.lineCount) ? data.lineCount : 0)
+            setExitCode(Number.isInteger(data.exitCode) ? data.exitCode : null)
+            setPollState(data.running === true)
+            if (data.running === true) timer = setTimeout(poll, TAIL_POLL_MS)
+          } catch {
+            if (cancelled) return
+            failures += 1
+            if (failures < TAIL_MAX_FAILURES) timer = setTimeout(poll, TAIL_RETRY_MS)
+          }
+        }
+        void poll()
+        return () => {
+          cancelled = true
+          controller.abort()
+          if (timer !== undefined) clearTimeout(timer)
+        }
+      }, [live, parsed.logName])
+
+      useEffect(() => {
+        if (autoOpened.current) return
+        if (!parsed.logName || !parsed.stillRunning) return
+        const time = node?.time
+        const startedAt = typeof time === 'number' ? time : Date.parse(String(time ?? ''))
+        if (!Number.isFinite(startedAt) || Math.abs(Date.now() - startedAt) > TAIL_AUTO_OPEN_WINDOW_MS) return
+        autoOpened.current = true
+        setExpanded(true)
+      }, [node?.time, parsed.logName, parsed.stillRunning])
+
+      const running = parsed.stillRunning && pollState !== false
+      const liveFinished = parsed.stillRunning && pollState === false
+      const exitFailed = liveFinished && Number.isInteger(exitCode) && exitCode !== 0
+      const state = outcome === null
+        ? 'running'
+        : outcome.kind === 'error' || exitFailed
+          ? 'error'
+          : running ? 'running' : 'ok'
+      let summary
+      let body = null
+      if (outcome === null) {
+        summary = '正在运行…'
+      } else if (parsed.stillRunning && parsed.logName !== '') {
+        summary = running
+          ? (parsed.firstLine || '仍在运行')
+          : `运行结束${Number.isInteger(exitCode) ? `（退出码 ${exitCode}）` : ''}`
+        const lines = Array.isArray(tailLines) ? tailLines : parsed.tailLines
+        const count = lineCount > 0 ? lineCount : (parsed.lineCount > 0 ? parsed.lineCount : 10)
+        body = [
+          `日志：${parsed.logPath}`,
+          `最后 ${count} 行日志：`,
+          lines.length > 0 ? lines.join('\n') : '（暂无日志输出）',
+        ].join('\n')
+      } else {
+        summary = text || (outcome.kind === 'error' ? '命令失败' : '命令完成')
+        body = text.includes('\n') ? text : null
+      }
+      const clickable = body !== null
+      const open = expanded && clickable
+
+      return h('div', {
+        style: { display: 'flex', flexDirection: 'column', minWidth: 0 },
+        'data-run-script-command': '',
+        'data-state': state,
+      },
+      h('button', {
+        type: 'button',
+        title: parsed.logPath || undefined,
+        'aria-expanded': clickable ? open : undefined,
+        disabled: !clickable,
+        onClick: () => { if (clickable) setExpanded(value => !value) },
+        style: {
+          display: 'flex',
+          alignItems: 'center',
+          width: '100%',
+          minWidth: 0,
+          margin: 0,
+          padding: 0,
+          border: 0,
+          background: 'transparent',
+          font: 'inherit',
+          textAlign: 'left',
+          color: 'var(--dsw-alias-label-tertiary)',
+          cursor: clickable ? 'pointer' : 'default',
+          appearance: 'none',
+        },
+      },
+      commandGlyph(),
+      h('span', {
+        style: { flex: 'none', fontWeight: 400, whiteSpace: 'nowrap' },
+      }, node?.name ?? 'run-script'),
+      h('span', {
+        'aria-hidden': true,
+        style: {
+          flex: 'none',
+          width: '2px',
+          height: '2px',
+          margin: '0 8px',
+          borderRadius: '1px',
+          background: 'var(--dsw-alias-label-caption)',
+        },
+      }),
+      h('span', {
+        style: {
+          flex: 'auto',
+          minWidth: 0,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
+          lineHeight: 'calc(24px + var(--dsh-content-font-delta, 0px))',
+          ...(state === 'error' ? { color: 'var(--dsw-alias-state-error-primary)' } : {}),
+        },
+      }, summary),
+      clickable ? commandChevron(open) : null),
+      open
+        ? h('pre', {
+            style: {
+              margin: '4px 0 4px 4px',
+              padding: '12px 16px',
+              border: '0.5px solid var(--dsw-alias-border-l1)',
+              borderRadius: 'var(--dsw-radius-lg)',
+              background: 'var(--dsw-alias-markdown-code-block)',
+              maxHeight: '260px',
+              overflow: 'auto',
+              color: state === 'error'
+                ? 'var(--dsw-alias-state-error-primary)'
+                : 'var(--dsw-alias-label-primary)',
+              font: 'var(--dsw-font-markdown-code-block-small)',
+              whiteSpace: 'pre-wrap',
+              overflowWrap: 'anywhere',
+            },
+          }, body)
+        : null)
     }
 
     /**
@@ -299,6 +532,13 @@ window.__ModuleLoader__.load({
             chooseScript: () => ctx.remote.commands.execute(sessionId, CHOOSE_COMMAND, []),
           }),
         }, RunScriptButton))
+        // The default command row renders only the one-shot command result.
+        // Reuse the same slot keyed by the command name so running scripts can
+        // keep showing a fresh log tail until the background process exits.
+        ctx.slots.inject('conversation.chat.commandview', () => ctx.slots.register({
+          name: 'conversation.chat.commandview',
+          key: 'run-script',
+        }, RunScriptCommandRow))
       },
     }
   },
