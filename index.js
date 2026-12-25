@@ -22,6 +22,15 @@ import z from '@deepseek-ai/schemastery'
 /** Plugin instance name; also the settings namespace on the Client. */
 export const name = 'run-script-button'
 
+/** Built-in prompt shortcuts; the Client renders and edits exactly these five. */
+export const DEFAULT_PROMPTS = Object.freeze([
+  '继续完成当前任务。',
+  '运行测试并修复所有失败的测试。',
+  '检查当前改动，修复潜在问题。',
+  '分析最近的构建或运行报错，定位原因并修复。',
+  '总结当前进度并给出下一步建议。',
+])
+
 /** Live configuration. Every field is volatile so edits apply without a restart. */
 export const Config = z.object({
   /** Show the header button and allow the command to run. */
@@ -50,6 +59,12 @@ export const Config = z.object({
     script: z.string(),
     label: z.string(),
   })).default({}).volatile(),
+  /**
+   * Five reusable prompts shown below the header button. The Client edits the
+   * array through the shared settings form, so changes are persisted in the
+   * profile and apply to subsequent sessions without a restart.
+   */
+  prompts: z.array(z.string().min(1)).min(5).max(5).default([...DEFAULT_PROMPTS]).volatile(),
 })
 
 /** Required Host service. */

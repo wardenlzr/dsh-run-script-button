@@ -4,9 +4,9 @@
  * Adds one compact action immediately left of the Session header's More
  * actions button. Left-click runs the configured script; right-click opens
  * the native script picker and writes the chosen path back into the plugin
- * configuration. Both actions dispatch a command through the existing Remote
- * surface, so the click result is visible in the conversation without sending
- * anything to the model.
+ * configuration. The chevron at its right opens five editable, persisted
+ * prompt shortcuts; clicking a prompt submits it as a user message through
+ * the same per-session Conversation service as the composer.
  */
 
 window.__ModuleLoader__.load({
@@ -14,12 +14,21 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } = React
+    const { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } = React
 
     const SETTINGS_NAMESPACE = 'run-script-button'
     const RUN_COMMAND = '/run-script'
     const CHOOSE_COMMAND = '/run-script choose'
     const FALLBACK_LABEL = '运行脚本'
+    /** Built-in shortcuts; keep in sync with DEFAULT_PROMPTS in index.js. */
+    const DEFAULT_PROMPTS = Object.freeze([
+      '继续完成当前任务。',
+      '运行测试并修复所有失败的测试。',
+      '检查当前改动，修复潜在问题。',
+      '分析最近的构建或运行报错，定位原因并修复。',
+      '总结当前进度并给出下一步建议。',
+    ])
+    const PROMPT_COUNT = DEFAULT_PROMPTS.length
     /**
      * Button text budget: one CJK / fullwidth glyph costs 2 units, one ASCII
      * glyph costs 1, so the budget of 10 means at most 5 Han characters or
@@ -115,6 +124,72 @@ window.__ModuleLoader__.load({
         'aria-hidden': true,
         style: { flex: 'none', display: 'block' },
       }, h('path', { d: 'M5.2 3.3 12.6 8l-7.4 4.7z', fill: 'currentColor' }))
+    }
+
+    function promptChevron() {
+      return h('svg', {
+        width: 14,
+        height: 14,
+        viewBox: '0 0 16 16',
+        'aria-hidden': true,
+        style: { flex: 'none', display: 'block' },
+      }, h('path', {
+        d: 'M4 6.25 8 10.25l4-4',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.3,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+      }))
+    }
+
+    function editIcon() {
+      return h('svg', {
+        width: 13,
+        height: 13,
+        viewBox: '0 0 16 16',
+        'aria-hidden': true,
+        style: { flex: 'none', display: 'block' },
+      },
+      h('path', {
+        d: 'M10.8 2.9a1.3 1.3 0 0 1 1.8 1.8L6 11.3l-3 .8.8-3 7-6.2Z',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.2,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+      }),
+      h('path', {
+        d: 'm9.5 4.2 2.3 2.3',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.2,
+        strokeLinecap: 'round',
+      }))
+    }
+
+    /** Keep the menu at five rows even if an older/hand-edited config is short. */
+    function normalizePrompts(raw) {
+      const source = Array.isArray(raw) ? raw : []
+      return Array.from({ length: PROMPT_COUNT }, (_, index) => (
+        typeof source[index] === 'string' ? source[index] : DEFAULT_PROMPTS[index]
+      ))
+    }
+
+    /** Keep transport codes in the console while showing a concise, actionable send error. */
+    function userFacingSendError(error) {
+      const raw = error instanceof Error ? error.message : String(error ?? '')
+      const wrapped = raw.match(/^conversation\.send failed:\s*([^:]+):\s*([\s\S]+)$/)
+      if (wrapped === null) return raw || '请稍后重试。'
+      const code = wrapped[1].trim()
+      const detail = wrapped[2].trim()
+      const messages = {
+        'session/not-found': '当前会话不存在或已关闭。',
+        'session/agent-busy': '当前会话正忙，暂时无法发送，请稍后再试。',
+        'session/writer-held': '当前会话正被另一个窗口使用，请稍后再试。',
+        'gateway/cancelled': '发送已取消。',
+      }
+      return messages[code] ?? (detail || '请稍后重试。')
     }
 
     const TAIL_POLL_MS = 1000
@@ -351,15 +426,42 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * @param {object} props - injected `form`, `runScript`, `chooseScript`, `useProjection` and slot props.
-     * @returns {React.ReactElement | null} the header action.
+     * @param {object} props - injected settings/actions plus the standard Session slot props.
+     * @returns {React.ReactElement | null} the header action and its prompt popover.
      */
-    function RunScriptButton({ form, runScript, chooseScript, useProjection }) {
+    function RunScriptButton({
+      form,
+      runScript,
+      chooseScript,
+      sendPrompt,
+      useProjection,
+      useDocumentPortal,
+    }) {
       const [activity, setActivity] = useState(null)
-      const [hovered, setHovered] = useState(false)
+      const [hoveredControl, setHoveredControl] = useState(null)
       const [failure, setFailure] = useState(null)
       const [liveMessage, setLiveMessage] = useState('')
+      const [menuOpen, setMenuOpen] = useState(false)
+      const [menuPosition, setMenuPosition] = useState(null)
+      const [editingIndex, setEditingIndex] = useState(null)
+      const [editText, setEditText] = useState('')
+      const [editError, setEditError] = useState('')
+      const [editFocused, setEditFocused] = useState(false)
+      const [savingEdit, setSavingEdit] = useState(false)
+      const [sendingPrompt, setSendingPrompt] = useState(null)
+      const [panelMessage, setPanelMessage] = useState(null)
       const inFlight = useRef(false)
+      const rootRef = useRef(null)
+      const arrowRef = useRef(null)
+      const panelRef = useRef(null)
+      const editRef = useRef(null)
+      const menuOpenRef = useRef(false)
+      const actionBusyRef = useRef(false)
+      menuOpenRef.current = menuOpen
+      actionBusyRef.current = savingEdit || sendingPrompt !== null
+      const menuId = useId()
+      const headingId = useId()
+      const Portal = typeof useDocumentPortal === 'function' ? useDocumentPortal() : React.Fragment
 
       const subscribe = useCallback((listener) => form.subscribe(listener), [form])
       const getSnapshot = useCallback(() => form.getSnapshot(), [form])
@@ -376,11 +478,28 @@ window.__ModuleLoader__.load({
       // the visible text, tooltip, or accessible name. Full value (without the
       // prefix) is kept for title / aria-label; only visible text is truncated.
       const label = stripRunPrefix(effectiveLabel(value, workspaceDirectory))
+      const prompts = useMemo(() => normalizePrompts(value.prompts), [value.prompts])
+      const menuVisible = menuOpen && menuPosition !== null
+      const hoverOn = useCallback((key) => () => { setHoveredControl(key) }, [])
+      const hoverOff = useCallback((key) => () => {
+        setHoveredControl(current => current === key ? null : current)
+      }, [])
 
       const announceFailure = useCallback((message) => {
         setFailure(message)
         const firstLine = String(message).split('\n')[0]
         setLiveMessage(`操作失败：${firstLine}`)
+      }, [])
+
+      const closeMenu = useCallback((restoreFocus = false) => {
+        if (restoreFocus) arrowRef.current?.focus()
+        setMenuOpen(false)
+        setMenuPosition(null)
+        setEditingIndex(null)
+        setEditText('')
+        setEditError('')
+        setEditFocused(false)
+        setPanelMessage(null)
       }, [])
 
       // Run the configured script on left-click.
@@ -415,6 +534,8 @@ window.__ModuleLoader__.load({
       // into this entry's config before answering.
       const onContextMenu = useCallback(async (event) => {
         event.preventDefault()
+        if (actionBusyRef.current) return
+        closeMenu(false)
         if (inFlight.current) return
         inFlight.current = true
         setActivity('choose')
@@ -444,7 +565,212 @@ window.__ModuleLoader__.load({
           inFlight.current = false
           setActivity(null)
         }
-      }, [announceFailure, chooseScript])
+      }, [announceFailure, chooseScript, closeMenu])
+
+      const toggleMenu = useCallback(() => {
+        if (menuOpen) {
+          if (actionBusyRef.current) return
+          closeMenu(true)
+          return
+        }
+        setMenuOpen(true)
+        setPanelMessage(null)
+      }, [closeMenu, menuOpen])
+
+      const cancelEdit = useCallback(() => {
+        const index = editingIndex
+        setEditingIndex(null)
+        setEditText('')
+        setEditError('')
+        setEditFocused(false)
+        if (index !== null) {
+          requestAnimationFrame(() => {
+            panelRef.current?.querySelector(`[data-prompt-edit="${index}"]`)?.focus()
+          })
+        }
+      }, [editingIndex])
+
+      const beginEdit = useCallback((index) => {
+        if (sendingPrompt !== null || savingEdit) return
+        setEditingIndex(index)
+        setEditText(prompts[index] ?? '')
+        setEditError('')
+        setEditFocused(false)
+        setPanelMessage(null)
+      }, [prompts, savingEdit, sendingPrompt])
+
+      const saveEdit = useCallback(async () => {
+        if (editingIndex === null || savingEdit) return
+        const index = editingIndex
+        const trimmed = editText.trim()
+        if (trimmed === '') {
+          setEditError('')
+          setLiveMessage('提示词不能为空。')
+          editRef.current?.focus()
+          return
+        }
+        if (trimmed === prompts[index]) {
+          setEditingIndex(null)
+          setEditText('')
+          setEditError('')
+          setPanelMessage({ tone: 'success', text: `第 ${index + 1} 条未修改。` })
+          setLiveMessage(`第 ${index + 1} 条提示词未修改`)
+          requestAnimationFrame(() => {
+            panelRef.current?.querySelector(`[data-prompt-edit="${index}"]`)?.focus()
+          })
+          return
+        }
+        if (snapshot.writable === false) {
+          setEditError('当前配置为只读，无法保存修改。')
+          return
+        }
+        const nextPrompts = prompts.slice()
+        nextPrompts[index] = trimmed
+        setSavingEdit(true)
+        setEditError('')
+        setPanelMessage(null)
+        try {
+          const saved = await form.set('prompts', nextPrompts)
+          if (!saved) {
+            setEditError('保存失败，请稍后重试。')
+            setLiveMessage('提示词保存失败，请稍后重试。')
+            return
+          }
+          setEditingIndex(null)
+          setEditText('')
+          setEditError('')
+          setPanelMessage({ tone: 'success', text: `第 ${index + 1} 条提示词已保存。` })
+          setLiveMessage(`第 ${index + 1} 条提示词已保存`)
+          requestAnimationFrame(() => {
+            panelRef.current?.querySelector(`[data-prompt-edit="${index}"]`)?.focus()
+          })
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          setEditError(`保存失败：${message}`)
+          setLiveMessage(`提示词保存失败：${message}`)
+          console.error('[run-script-button] prompt save failed', error)
+        } finally {
+          setSavingEdit(false)
+        }
+      }, [editText, editingIndex, form, prompts, savingEdit, snapshot.writable])
+
+      const sendPromptAt = useCallback(async (index) => {
+        if (sendingPrompt !== null || editingIndex !== null || savingEdit) return
+        const text = prompts[index] ?? ''
+        if (text.trim() === '') {
+          setPanelMessage({ tone: 'error', text: '这条提示词为空，请先编辑后再发送。' })
+          return
+        }
+        if (typeof sendPrompt !== 'function') {
+          setPanelMessage({ tone: 'error', text: '当前版本不支持发送提示词。' })
+          return
+        }
+        setSendingPrompt(index)
+        setPanelMessage(null)
+        setLiveMessage(`正在发送第 ${index + 1} 条提示词`)
+        try {
+          await sendPrompt(text)
+          setLiveMessage(`第 ${index + 1} 条提示词已发送`)
+          if (menuOpenRef.current) closeMenu(true)
+        } catch (error) {
+          const message = userFacingSendError(error)
+          setPanelMessage({ tone: 'error', text: `发送失败：${message}` })
+          setLiveMessage(`发送提示词失败：${message}`)
+          console.error('[run-script-button] prompt send failed', error)
+        } finally {
+          setSendingPrompt(null)
+        }
+      }, [closeMenu, editingIndex, prompts, savingEdit, sendPrompt, sendingPrompt])
+
+      // Positioning is cached and refreshed by the browser before paint; the
+      // panel is portaled outside the header so the conversation column cannot
+      // clip or cover it.
+      useLayoutEffect(() => {
+        if (!menuOpen) return undefined
+        const updatePosition = () => {
+          const rect = arrowRef.current?.getBoundingClientRect()
+          if (rect === undefined) return
+          const width = Math.min(400, Math.max(200, window.innerWidth - 24))
+          const rightLimit = Math.max(12, window.innerWidth - width - 12)
+          const right = Math.min(Math.max(12, window.innerWidth - rect.right), rightLimit)
+          const top = Math.max(8, rect.bottom + 6)
+          const maxHeight = Math.max(160, window.innerHeight - top - 12)
+          setMenuPosition(previous => (
+            previous !== null
+            && previous.top === top
+            && previous.right === right
+            && previous.width === width
+            && previous.maxHeight === maxHeight
+              ? previous
+              : { top, right, width, maxHeight }
+          ))
+        }
+        updatePosition()
+        window.addEventListener('resize', updatePosition)
+        window.addEventListener('scroll', updatePosition, true)
+        return () => {
+          window.removeEventListener('resize', updatePosition)
+          window.removeEventListener('scroll', updatePosition, true)
+        }
+      }, [menuOpen])
+
+      // Opening moves focus into the popover (standard menu behavior); resizing
+      // or scrolling the same open panel does not steal focus back repeatedly.
+      useEffect(() => {
+        if (!menuVisible) return undefined
+        const frame = requestAnimationFrame(() => {
+          const firstPrompt = panelRef.current?.querySelector('[data-prompt-send]:not(:disabled)')
+          if (firstPrompt instanceof HTMLElement) firstPrompt.focus()
+          else panelRef.current?.focus()
+        })
+        return () => cancelAnimationFrame(frame)
+      }, [menuVisible])
+
+      useEffect(() => {
+        if (editingIndex === null) return undefined
+        const frame = requestAnimationFrame(() => editRef.current?.focus())
+        return () => cancelAnimationFrame(frame)
+      }, [editingIndex])
+
+      // Dismissal works from the portal as well as the trigger. Escape cancels
+      // an edit first, then closes the popover and returns focus to its arrow.
+      useEffect(() => {
+        if (!menuOpen) return undefined
+        const onPointerDown = (event) => {
+          const target = event.target
+          if (!(target instanceof Node)) return
+          if (rootRef.current?.contains(target) || panelRef.current?.contains(target)) return
+          if (actionBusyRef.current) return
+          closeMenu(false)
+        }
+        const onKeyDown = (event) => {
+          if (event.isComposing || event.key !== 'Escape' || event.defaultPrevented) return
+          if (actionBusyRef.current) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (editingIndex !== null) {
+            cancelEdit()
+            return
+          }
+          const focusInsidePanel = panelRef.current?.contains(document.activeElement) ?? false
+          closeMenu(focusInsidePanel || document.activeElement === arrowRef.current)
+        }
+        const onFocusIn = (event) => {
+          const target = event.target
+          if (!(target instanceof Node)) return
+          if (rootRef.current?.contains(target) || panelRef.current?.contains(target)) return
+          if (actionBusyRef.current) return
+          closeMenu(false)
+        }
+        document.addEventListener('pointerdown', onPointerDown, true)
+        document.addEventListener('keydown', onKeyDown, true)
+        document.addEventListener('focusin', onFocusIn)
+        return () => {
+          document.removeEventListener('pointerdown', onPointerDown, true)
+          document.removeEventListener('keydown', onKeyDown, true)
+          document.removeEventListener('focusin', onFocusIn)
+        }
+      }, [cancelEdit, closeMenu, editingIndex, menuOpen])
 
       // The component hides itself while the configured switch is off, and
       // waits for the first settings snapshot so the label does not flash.
@@ -452,28 +778,8 @@ window.__ModuleLoader__.load({
       if (!enabled) return null
 
       const busy = activity !== null
-      const style = {
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '6px',
-        height: '28px',
-        boxSizing: 'border-box',
-        maxWidth: '260px',
-        minWidth: '0',
-        padding: '0 10px',
-        border: '0.5px solid var(--dsw-alias-border-l3)',
-        borderRadius: 'var(--dsw-radius-md)',
-        backgroundColor: hovered && !busy ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent',
-        color: 'var(--dsw-alias-label-secondary)',
-        fontFamily: 'inherit',
-        fontSize: '13px',
-        fontWeight: 500,
-        lineHeight: '16px',
-        whiteSpace: 'nowrap',
-        cursor: busy ? 'default' : 'pointer',
-        opacity: busy ? 0.65 : 1,
-        appearance: 'none',
-      }
+      const promptInteractionLocked = sendingPrompt !== null || editingIndex !== null || savingEdit
+      const promptActionBusy = sendingPrompt !== null || savingEdit
       const accessibleLabel = activity === 'run'
         ? `${label}，正在运行`
         : activity === 'choose'
@@ -494,7 +800,110 @@ window.__ModuleLoader__.load({
           ? displayText('选择脚本')
           : failure === null ? baseText : `${baseText} · 失败`
 
-      const button = h('button', {
+      const groupStyle = {
+        display: 'inline-flex',
+        alignItems: 'stretch',
+        height: '28px',
+        maxWidth: '288px',
+        minWidth: '0',
+        boxSizing: 'border-box',
+        border: '0.5px solid var(--dsw-alias-border-l3)',
+        borderRadius: 'var(--dsw-radius-md)',
+        background: 'transparent',
+        color: 'var(--dsw-alias-label-secondary)',
+        fontFamily: 'inherit',
+        fontSize: '13px',
+        fontWeight: 500,
+        lineHeight: '16px',
+        whiteSpace: 'nowrap',
+        verticalAlign: 'middle',
+        overflow: 'hidden',
+      }
+      const mainButtonStyle = {
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '6px',
+        flex: '0 1 auto',
+        height: '100%',
+        maxWidth: '260px',
+        minWidth: '0',
+        margin: 0,
+        padding: '0 4px 0 10px',
+        border: 0,
+        borderRadius: '0',
+        backgroundColor: hoveredControl === 'run' && !busy
+          ? 'var(--dsw-alias-interactive-bg-hover)'
+          : 'transparent',
+        color: 'inherit',
+        font: 'inherit',
+        cursor: busy ? 'default' : 'pointer',
+        opacity: busy ? 0.65 : 1,
+        appearance: 'none',
+      }
+      const arrowStyle = {
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flex: 'none',
+        width: '26px',
+        height: '100%',
+        margin: 0,
+        padding: 0,
+        border: 0,
+        borderLeft: '0.5px solid var(--dsw-alias-border-l2)',
+        borderRadius: '0',
+        backgroundColor: menuVisible || hoveredControl === 'arrow'
+          ? 'var(--dsw-alias-interactive-bg-hover)'
+          : 'transparent',
+        color: 'inherit',
+        cursor: 'pointer',
+        appearance: 'none',
+      }
+      const smallSecondaryButtonStyle = (disabled = false) => ({
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        minHeight: '26px',
+        boxSizing: 'border-box',
+        margin: 0,
+        padding: '0 10px',
+        border: '0.5px solid var(--dsw-alias-border-l2)',
+        borderRadius: 'var(--dsw-radius-sm)',
+        background: 'transparent',
+        color: 'var(--dsw-alias-label-secondary)',
+        font: 'inherit',
+        fontSize: '12px',
+        lineHeight: '18px',
+        whiteSpace: 'nowrap',
+        cursor: disabled ? 'default' : 'pointer',
+        opacity: disabled ? 0.55 : 1,
+        appearance: 'none',
+      })
+      const smallPrimaryButtonStyle = (disabled, hovered) => ({
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        minHeight: '26px',
+        boxSizing: 'border-box',
+        margin: 0,
+        padding: '0 12px',
+        border: 0,
+        borderRadius: 'var(--dsw-radius-sm)',
+        backgroundColor: disabled
+          ? 'var(--dsw-alias-button-primary-fill)'
+          : hovered ? 'var(--dsw-alias-button-primary-hover)' : 'var(--dsw-alias-button-primary-fill)',
+        color: 'var(--dsw-alias-label-primary-foreground)',
+        font: 'inherit',
+        fontSize: '12px',
+        fontWeight: 500,
+        lineHeight: '18px',
+        whiteSpace: 'nowrap',
+        cursor: disabled ? 'default' : 'pointer',
+        opacity: disabled ? 0.55 : 1,
+        appearance: 'none',
+      })
+
+      const mainButton = h('button', {
         type: 'button',
         'data-run-script-button': '',
         title: buttonTitle,
@@ -502,23 +911,453 @@ window.__ModuleLoader__.load({
         'aria-busy': busy ? 'true' : undefined,
         'aria-disabled': busy ? 'true' : undefined,
         onClick,
-        onContextMenu,
-        onMouseEnter: () => { setHovered(true) },
-        onMouseLeave: () => { setHovered(false) },
-        style,
+        onMouseEnter: hoverOn('run'),
+        onMouseLeave: hoverOff('run'),
+        style: mainButtonStyle,
       }, playIcon(), h('span', {
         style: { overflow: 'hidden', textOverflow: 'ellipsis', minWidth: '0' },
       }, buttonText))
 
+      const arrowButton = h('button', {
+        type: 'button',
+        ref: arrowRef,
+        'data-run-script-prompts-toggle': '',
+        title: menuOpen ? '收起常用提示词' : '展开常用提示词',
+        'aria-label': menuOpen ? '收起常用提示词' : '展开常用提示词',
+        'aria-haspopup': 'dialog',
+        'aria-expanded': menuOpen ? 'true' : 'false',
+        'aria-controls': menuOpen ? menuId : undefined,
+        onClick: toggleMenu,
+        onMouseEnter: hoverOn('arrow'),
+        onMouseLeave: hoverOff('arrow'),
+        style: arrowStyle,
+      }, h('span', {
+        'aria-hidden': true,
+        style: {
+          display: 'inline-flex',
+          transform: menuOpen ? 'rotate(180deg)' : 'none',
+        },
+      }, promptChevron()))
+
+      const promptItems = prompts.map((prompt, index) => {
+        if (editingIndex === index) {
+          const editEmpty = editText.trim() === ''
+          const editHelperId = `${menuId}-prompt-help-${index}`
+          return h('div', {
+            key: index,
+            role: 'listitem',
+            'data-prompt-editor': String(index),
+            style: {
+              boxSizing: 'border-box',
+              padding: '9px 10px 8px',
+              border: '0.5px solid var(--dsw-alias-border-l2)',
+              borderRadius: 'var(--dsw-radius-md)',
+              backgroundColor: 'var(--dsw-alias-bg-layer-1)',
+            },
+          },
+          h('label', {
+            htmlFor: `${menuId}-prompt-${index}`,
+            style: {
+              display: 'block',
+              fontSize: '12px',
+              lineHeight: '18px',
+              color: 'var(--dsw-alias-label-tertiary)',
+            },
+          }, `编辑第 ${index + 1} 条提示词`),
+          h('textarea', {
+            id: `${menuId}-prompt-${index}`,
+            ref: editRef,
+            value: editText,
+            disabled: savingEdit,
+            'aria-invalid': editEmpty ? 'true' : undefined,
+            'aria-describedby': editHelperId,
+            rows: Math.min(4, Math.max(2, editText.split('\n').length)),
+            onChange: (event) => {
+              setEditText(event.target.value)
+              setEditError('')
+            },
+            onFocus: () => { setEditFocused(true) },
+            onBlur: () => { setEditFocused(false) },
+            onKeyDown: (event) => {
+              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                event.preventDefault()
+                void saveEdit()
+              }
+            },
+            style: {
+              display: 'block',
+              boxSizing: 'border-box',
+              width: '100%',
+              minHeight: '56px',
+              maxHeight: '180px',
+              marginTop: '6px',
+              padding: '8px 9px',
+              resize: 'vertical',
+              border: `1px solid ${editFocused
+                ? 'var(--dsw-alias-state-business-primary)'
+                : editEmpty
+                  ? 'var(--dsw-alias-state-error-primary)'
+                  : 'var(--dsw-alias-border-l2)'}`,
+              borderRadius: 'var(--dsw-radius-sm)',
+              background: 'var(--dsw-alias-bg-base)',
+              color: 'var(--dsw-alias-label-primary)',
+              font: 'inherit',
+              fontSize: '13px',
+              lineHeight: '20px',
+              outline: 'none',
+            },
+          }),
+          editError === ''
+            ? null
+            : h('div', {
+                style: {
+                  marginTop: '4px',
+                  color: 'var(--dsw-alias-state-error-primary)',
+                  fontSize: '12px',
+                  lineHeight: '18px',
+                },
+              }, editError),
+          h('div', {
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              marginTop: '6px',
+            },
+          },
+          h('span', {
+            id: editHelperId,
+            style: {
+              fontSize: '12px',
+              lineHeight: '18px',
+              color: editEmpty
+                ? 'var(--dsw-alias-state-error-primary)'
+                : 'var(--dsw-alias-label-tertiary)',
+            },
+          }, editEmpty ? '提示词不能为空。' : 'Ctrl+Enter 保存'),
+          h('div', { style: { display: 'flex', gap: '6px' } },
+            h('button', {
+              type: 'button',
+              onClick: cancelEdit,
+              onMouseEnter: savingEdit ? undefined : hoverOn('cancel'),
+              onMouseLeave: hoverOff('cancel'),
+              disabled: savingEdit,
+              style: {
+                ...smallSecondaryButtonStyle(savingEdit),
+                backgroundColor: hoveredControl === 'cancel' && !savingEdit
+                  ? 'var(--dsw-alias-interactive-bg-hover)'
+                  : 'transparent',
+              },
+            }, '取消'),
+            h('button', {
+              type: 'button',
+              onClick: () => { void saveEdit() },
+              onMouseEnter: hoverOn('save'),
+              onMouseLeave: hoverOff('save'),
+              disabled: savingEdit,
+              'aria-busy': savingEdit ? 'true' : undefined,
+              style: smallPrimaryButtonStyle(savingEdit, hoveredControl === 'save'),
+            }, savingEdit ? '保存中…' : '保存'))))
+        }
+
+        const empty = prompt.trim() === ''
+        const sendDisabled = promptInteractionLocked || empty
+        const sendTitle = empty
+          ? '提示词为空，请先编辑'
+          : editingIndex !== null
+            ? '请先保存或取消当前编辑'
+            : sendingPrompt !== null
+              ? '正在发送提示词'
+              : `发送：${prompt}`
+        const editTitle = promptInteractionLocked ? '请先完成当前操作' : `编辑第 ${index + 1} 条提示词`
+        return h('div', {
+          key: index,
+          role: 'listitem',
+          style: {
+            display: 'flex',
+            alignItems: 'stretch',
+            gap: '2px',
+            minWidth: '0',
+            borderRadius: 'var(--dsw-radius-md)',
+          },
+        },
+        h('button', {
+          type: 'button',
+          'data-prompt-send': String(index),
+          title: sendTitle,
+          'aria-label': `发送第 ${index + 1} 条提示词：${prompt}`,
+          'aria-busy': sendingPrompt === index ? 'true' : undefined,
+          disabled: sendDisabled,
+          onClick: () => { void sendPromptAt(index) },
+          onMouseEnter: hoverOn(`send-${index}`),
+          onMouseLeave: hoverOff(`send-${index}`),
+          style: {
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: '8px',
+            flex: '1 1 auto',
+            minWidth: '0',
+            margin: 0,
+            padding: '8px 8px 8px 10px',
+            border: 0,
+            borderRadius: 'var(--dsw-radius-sm)',
+            backgroundColor: hoveredControl === `send-${index}` && !sendDisabled
+              ? 'var(--dsw-alias-interactive-bg-hover)'
+              : 'transparent',
+            color: 'var(--dsw-alias-label-primary)',
+            font: 'inherit',
+            fontSize: '13px',
+            fontWeight: 400,
+            lineHeight: '20px',
+            textAlign: 'left',
+            whiteSpace: 'normal',
+            cursor: sendDisabled ? 'default' : 'pointer',
+            opacity: sendDisabled && !empty ? 0.55 : empty ? 0.55 : 1,
+            appearance: 'none',
+          },
+        },
+        h('span', {
+          'aria-hidden': true,
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flex: 'none',
+            width: '20px',
+            height: '20px',
+            borderRadius: 'var(--dsw-radius-xs)',
+            backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+            color: 'var(--dsw-alias-label-tertiary)',
+            fontSize: '11px',
+            fontWeight: 500,
+            lineHeight: '20px',
+          },
+        }, sendingPrompt === index ? '…' : String(index + 1)),
+        h('span', {
+          style: {
+            flex: '1 1 auto',
+            minWidth: '0',
+            whiteSpace: 'pre-wrap',
+            overflowWrap: 'anywhere',
+          },
+        }, empty ? '（空提示词）' : prompt)),
+        h('button', {
+          type: 'button',
+          'data-prompt-edit': String(index),
+          title: editTitle,
+          'aria-label': `编辑第 ${index + 1} 条提示词`,
+          disabled: promptInteractionLocked,
+          onClick: () => beginEdit(index),
+          onMouseEnter: hoverOn(`edit-${index}`),
+          onMouseLeave: hoverOff(`edit-${index}`),
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '4px',
+            flex: 'none',
+            alignSelf: 'stretch',
+            margin: 0,
+            padding: '0 8px',
+            border: 0,
+            borderRadius: 'var(--dsw-radius-sm)',
+            backgroundColor: hoveredControl === `edit-${index}` && !promptInteractionLocked
+              ? 'var(--dsw-alias-interactive-bg-hover)'
+              : 'transparent',
+            color: 'var(--dsw-alias-label-tertiary)',
+            font: 'inherit',
+            fontSize: '12px',
+            lineHeight: '18px',
+            whiteSpace: 'nowrap',
+            cursor: promptInteractionLocked ? 'default' : 'pointer',
+            opacity: promptInteractionLocked ? 0.45 : 1,
+            appearance: 'none',
+          },
+        }, editIcon(), h('span', null, '编辑')))
+      })
+
+      const panel = menuVisible
+        ? h('div', {
+            ref: panelRef,
+            id: menuId,
+            role: 'dialog',
+            'aria-labelledby': headingId,
+            tabIndex: -1,
+            'data-run-script-prompt-menu': '',
+            onMouseDown: (event) => {
+              if (event.target instanceof Element
+                && event.target.closest('button, textarea, input, select, a, label, [role="button"]') !== null) return
+              event.preventDefault()
+              panelRef.current?.focus()
+            },
+            style: {
+              position: 'fixed',
+              top: `${menuPosition.top}px`,
+              right: `${menuPosition.right}px`,
+              width: `${menuPosition.width}px`,
+              maxHeight: `${menuPosition.maxHeight}px`,
+              boxSizing: 'border-box',
+              zIndex: 1200,
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              border: '0.5px solid var(--dsw-alias-border-l2)',
+              borderRadius: 'var(--dsw-radius-lg)',
+              background: 'var(--dsw-menu-surface-fill, var(--dsw-alias-bg-overlay))',
+              backdropFilter: 'var(--dsw-menu-backdrop-filter, none)',
+              WebkitBackdropFilter: 'var(--dsw-menu-backdrop-filter, none)',
+              boxShadow: 'var(--dsw-elevation-prominent, var(--dsw-shadow-lv2))',
+              color: 'var(--dsw-alias-label-primary)',
+              fontFamily: 'inherit',
+              fontSize: '13px',
+              lineHeight: '20px',
+              textAlign: 'left',
+              outline: 'none',
+            },
+          },
+          h('div', {
+            style: {
+              flex: 'none',
+              padding: '12px 14px 9px',
+              borderBottom: '0.5px solid var(--dsw-alias-border-l1)',
+            },
+          },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
+            h('span', {
+              id: headingId,
+              style: {
+                color: 'var(--dsw-alias-label-primary)',
+                fontSize: '14px',
+                fontWeight: 600,
+                lineHeight: '20px',
+              },
+            }, '常用提示词'),
+            h('span', {
+              style: {
+                display: 'inline-flex',
+                alignItems: 'center',
+                padding: '1px 6px',
+                borderRadius: '999px',
+                backgroundColor: 'var(--dsw-alias-bg-layer-2)',
+                color: 'var(--dsw-alias-label-tertiary)',
+                fontSize: '11px',
+                lineHeight: '16px',
+                fontWeight: 400,
+              },
+            }, `${PROMPT_COUNT} 条`)),
+          h('p', {
+            style: {
+              margin: '4px 0 0',
+              color: 'var(--dsw-alias-label-tertiary)',
+              fontSize: '12px',
+              lineHeight: '18px',
+            },
+          }, '点击提示词直接发送；点「编辑」可修改并保存。')),
+          h('div', {
+            role: 'list',
+            style: {
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '4px',
+              flex: '1 1 auto',
+              minHeight: 0,
+              padding: '6px 8px 8px',
+              overflowY: 'auto',
+            },
+          }, promptItems),
+          h('div', {
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              flex: 'none',
+              minHeight: '36px',
+              boxSizing: 'border-box',
+              padding: '5px 10px 6px 12px',
+              borderTop: '0.5px solid var(--dsw-alias-border-l1)',
+            },
+          },
+          panelMessage !== null
+            ? h('span', {
+                style: {
+                  minWidth: 0,
+                  color: panelMessage.tone === 'error'
+                    ? 'var(--dsw-alias-state-error-primary)'
+                    : panelMessage.tone === 'success'
+                      ? 'var(--dsw-alias-state-success-primary)'
+                      : 'var(--dsw-alias-label-tertiary)',
+                  fontSize: '12px',
+                  lineHeight: '18px',
+                  overflowWrap: 'anywhere',
+                },
+              }, panelMessage.text)
+            : sendingPrompt !== null
+              ? h('span', {
+                  style: {
+                    minWidth: 0,
+                    color: 'var(--dsw-alias-label-secondary)',
+                    fontSize: '12px',
+                    lineHeight: '18px',
+                  },
+                }, `正在发送第 ${sendingPrompt + 1} 条提示词…`)
+              : h('span', {
+                  style: {
+                    minWidth: 0,
+                    color: 'var(--dsw-alias-label-tertiary)',
+                    fontSize: '12px',
+                    lineHeight: '18px',
+                  },
+                }, editingIndex === null
+                  ? '所有会话共用；修改会保存到配置。'
+                  : '请先保存或取消当前编辑。'),
+          h('button', {
+            type: 'button',
+            title: '收起常用提示词',
+            'aria-label': '收起常用提示词',
+            disabled: promptActionBusy,
+            onClick: () => closeMenu(true),
+            onMouseEnter: promptActionBusy ? undefined : hoverOn('close'),
+            onMouseLeave: hoverOff('close'),
+            style: {
+              ...smallSecondaryButtonStyle(promptActionBusy),
+              flex: 'none',
+              border: 0,
+              backgroundColor: hoveredControl === 'close' && !promptActionBusy
+                ? 'var(--dsw-alias-interactive-bg-hover)'
+                : 'transparent',
+              color: 'var(--dsw-alias-label-tertiary)',
+            },
+          }, '收起')))
+        : null
+
       return h(React.Fragment, null,
-        button,
+        h('div', {
+          ref: rootRef,
+          'data-run-script-control': '',
+          'data-open': menuVisible ? 'true' : 'false',
+          onContextMenu,
+          style: { ...groupStyle, position: 'relative' },
+        }, mainButton, arrowButton),
+        panel === null ? null : h(Portal, null, panel),
         h('span', { role: 'status', 'aria-live': 'polite', style: VISUALLY_HIDDEN }, liveMessage))
     }
 
     return {
-      inject: ['slots', 'remote', 'remote.commands', 'configForms'],
+      inject: ['slots', 'sessions', 'remote', 'remote.commands', 'configForms'],
       apply(ctx) {
         const form = ctx.configForms.get(SETTINGS_NAMESPACE)
+        // Send through the same per-session Conversation service as the
+        // composer, so local submission echoes, queueing, and promptError
+        // behave exactly like a manually submitted message.
+        const sendPrompt = (sessionId, text) => {
+          const scope = ctx.sessions.scope(sessionId)
+          if (scope === undefined) throw new Error('当前会话已不可用，无法发送提示词')
+          const conversation = scope.get('conversation')
+          if (conversation === undefined) throw new Error('当前会话暂不支持发送消息')
+          return conversation.send(text)
+        }
         ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
           name: 'conversation.session.header.utilities',
           id: 'run-script-button',
@@ -530,6 +1369,7 @@ window.__ModuleLoader__.load({
             form,
             runScript: () => ctx.remote.commands.execute(sessionId, RUN_COMMAND, []),
             chooseScript: () => ctx.remote.commands.execute(sessionId, CHOOSE_COMMAND, []),
+            sendPrompt: text => sendPrompt(sessionId, text),
           }),
         }, RunScriptButton))
         // The default command row renders only the one-shot command result.

@@ -2,21 +2,30 @@
 
 English | [中文](README.md)
 
-Adds a fixed button to the left of the session header's More actions button. Clicking it runs a configured local `.bat`, `.cmd`, or `.ps1` file without involving the model; the command lifecycle and output appear as a command result card in the conversation. A running card directly shows the last 10 log lines and keeps refreshing them while the script runs.
+Adds a fixed button to the left of the session header's More actions button. Clicking the button body runs a configured local `.bat`, `.cmd`, or `.ps1` file without involving the model; the command lifecycle and output appear as a command result card in the conversation. A running card directly shows the last 10 log lines and keeps refreshing them while the script runs. The chevron on the button's right opens five reusable prompts: click one to send it directly to the current session, or edit and save them in place.
 
 ## Compatibility
 
-Requires DSH 0.2.2-rc.5 or newer. Tested on DSH 0.3.0-rc.2; the declared range is `>=0.2.2-rc.5 <0.4.0-0`.
+Supports DSH `>=0.2.2-rc.5 <0.4.0-0`; this release was verified on DSH `0.3.0-rc.4`.
 
 ## Usage
 
 1. Open a session that already has a conversation. The button appears at the top right, next to `⋯` More actions.
-2. **Left-click** it. DSH executes `/run-script` and starts the script on the local Host.
+2. **Left-click** the button body. DSH executes `/run-script` and starts the script on the local Host.
 3. **Right-click** it to open the native file picker on the host desktop (filtered to `.bat`, `.cmd`, and `.ps1`), starting in the current session's working directory (the current workspace directory). Choosing a script saves it **for the current workspace only** and changes the button label to the filename; the button updates immediately. Other workspaces are unaffected.
-4. The exit code, output, and log path appear in the conversation's command result card.
-5. If the script does not exit within the wait window, the card reports that it is still running and the script continues in the background while its log file keeps growing. The card then shows the last 10 log lines, refreshes them about once a second while the process runs, and keeps the final 10-line tail plus the exit code after the process exits.
+4. **Click the `﹀` chevron** on the right to open five reusable prompts below the button. Clicking any prompt sends it as an ordinary user message to the current session; if the session is already running, the normal queue rules apply.
+5. Click **Edit** on a prompt row to change its text in place, then click **Save** (or press `Ctrl+Enter`). Saving writes the change to this profile's plugin configuration, so it survives later sessions and restarts. A prompt cannot be empty.
+6. The exit code, output, and log path appear in the conversation's command result card.
+7. If the script does not exit within the wait window, the card reports that it is still running and the script continues in the background while its log file keeps growing. The card then shows the last 10 log lines, refreshes them about once a second while the process runs, and keeps the final 10-line tail plus the exit code after the process exits.
 
 The default configuration points at the bundled `sample.ps1`; the button shows only the filename (no "运行" prefix). Button text is capped at 5 Han characters or 10 English characters, with `...` for overflow; the full name remains in the tooltip and accessible name. Use the button's right-click picker to select your own script after trying it.
+
+### Reusable prompts
+
+- The popover always shows five prompts. The bundled defaults cover common coding-session follow-ups: continuing the task, running tests, reviewing the current changes, investigating a recent build/runtime error, and summarizing progress. Each row can be changed to your own wording.
+- Clicking a prompt's text sends its currently saved value to the session that owns the button. Sending reuses DSH's normal composer submission path, closes the popover on success, and shows the reason at the bottom of the popover on failure.
+- Click **Edit** on a row to enter editing mode, then **Save** to commit. Unsaved text is discarded on Cancel, Escape, outside click, or closing the popover; a failed save keeps the editor open with the error.
+- Prompts are global (not per-workspace) and live in the `prompts` config field, in order. The config schema requires exactly five non-empty strings.
 
 ### Per-workspace configuration
 
@@ -58,7 +67,7 @@ The effective defaults live in this bundle's `cordis.patch.yml` (`id: run-script
     waitMs: 1500
 ```
 
-These fields are declared volatile (DSH's configuration system can hot-update them). The plugin has no dedicated settings page: `script` and `label` can be set through the button's right-click picker, while `args`, `cwd`, `waitMs`, and the other fields are edited in YAML. After editing YAML, restart DSH if the change does not appear.
+These fields are declared volatile (DSH's configuration system can hot-update them). The plugin has no dedicated settings page: `script` and `label` can be set through the button's right-click picker, prompts can be edited and saved in the popover, while `args`, `cwd`, `waitMs`, and the other fields are edited in YAML. After editing YAML, restart DSH if the change does not appear.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -71,15 +80,17 @@ These fields are declared volatile (DSH's configuration system can hot-update th
 | `maxOutputChars` | `2000` | Maximum characters shown from stdout and from stderr (tail retained) |
 | `tailLines` | `10` | Number of recent log lines the running card shows and keeps refreshing (1–100) |
 | `workspaces` | `{}` | Per-workspace `{ script, label }` overrides keyed by workspace directory; workspaces without an entry fall back to the global `script` / `label` |
+| `prompts` | five built-in coding prompts | The five reusable prompts shown under the chevron; exactly five non-empty strings, persisted when edited and saved in the popover |
 
 Only `.bat`, `.cmd`, and `.ps1` are supported. `.ps1` runs through Windows PowerShell 5.1 with `-ExecutionPolicy Bypass -File`; if group policy enforces signatures the system rejects it and a `.bat` wrapper is the workaround.
 
 ## Behavior and boundaries
 
-- The button is a **direct user action**: it starts the script with the current Windows user's permissions, outside the Agent sandbox and permission approvals, and sends no model message. Anyone who can operate this DSH window (or call the session command interface) can trigger it through the button or by typing `/run-script`, and can open the chooser on the host desktop with `/run-script choose`; do not use it on a shared or untrusted DSH instance.
+- The button body and right-click picker are **direct user actions**: the script starts with the current Windows user's permissions, outside the Agent sandbox and permission approvals, without sending a model message. Anyone who can operate this DSH window (or call the session command interface) can trigger it through the button or by typing `/run-script`, and can open the chooser on the host desktop with `/run-script choose`; do not use it on a shared or untrusted DSH instance.
+- Clicking a saved prompt sends an ordinary user message to the current session as the current user. This enters the model conversation and may start a new turn; it does not add hidden instructions or bypass DSH permission approvals. Edited prompts are stored in the plugin configuration in the profile.
 - `args` is appended verbatim to the command line; in `.bat`/`.cmd` files `&`, `|`, `%VAR%`, and similar syntax is interpreted by `cmd.exe`. Only enter arguments you trust.
 - Script stdin is ignored; scripts must not wait for interactive input. Wrap programs that need input in a non-interactive batch or script.
 - Script output is logged under `%TEMP%\dsh-run-script-button\`, and the result card names the file and shows the tail of the log. On plugin load and whenever a script starts, the plugin prunes its own log directory to keep only the newest five `.log` files. Logs belonging to scripts that are still running are protected and reconsidered after the process exits. Other files are never touched.
 - Long-running scripts keep running after `waitMs`; the click itself waits only briefly. The button re-enables afterwards, and clicking again starts another instance. There is no stop button; make the script itself single-instance if needed.
 - A running card refreshes its log tail through DSH's authenticated read-only route. The route accepts only `.log` filenames this plugin created inside its own temp directory, and polling stops when the process exits. After a plugin reload or DSH restart, an old card can still read the final log tail, but the process's in-memory status is no longer available.
-- The plugin does not change DSH approvals, model behaviour, or session data.
+- The script button itself does not change DSH approvals, model behaviour, or session data; prompt sending only writes to the current session through DSH's normal conversation submission interface.
