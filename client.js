@@ -426,6 +426,90 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * A real textarea mounted inside a shadow root.
+     *
+     * With a shadow textarea, document.activeElement is the non-editable host
+     * while KeyboardEvent.composedPath() still exposes the real textarea.
+     * DSH's shortcut adapter reads composedPath() and keeps treating this as
+     * an editable region, while global plugins that only check
+     * document.activeElement.tagName cannot claim the editor's Ctrl+Enter
+     * shortcut for the main composer.
+     */
+    function PromptTextEditor({
+      initialValue,
+      label,
+      describedBy,
+      disabled,
+      invalid,
+      onInput,
+      onSave,
+      textareaRef,
+    }) {
+      const hostRef = useRef(null)
+      const callbacks = useRef({ onInput, onSave })
+      callbacks.current = { onInput, onSave }
+
+      useLayoutEffect(() => {
+        const host = hostRef.current
+        if (host === null) return undefined
+        const root = host.shadowRoot ?? host.attachShadow({ mode: 'open' })
+        root.replaceChildren()
+        const style = document.createElement('style')
+        style.textContent = [
+          ':host { display: block; width: 100%; }',
+          'textarea { display: block; box-sizing: border-box; width: 100%; min-height: 56px; max-height: 180px; margin: 0; padding: 8px 9px; resize: vertical; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; line-height: 20px; outline: none; }',
+          'textarea[aria-invalid="true"] { border-color: var(--dsw-alias-state-error-primary); }',
+          'textarea:focus { border-color: var(--dsw-alias-state-business-primary); }',
+          'textarea:disabled { opacity: 0.6; }',
+        ].join('\n')
+        const textarea = document.createElement('textarea')
+        textarea.rows = 2
+        textarea.spellcheck = false
+        textarea.value = initialValue
+        textarea.disabled = disabled
+        textarea.setAttribute('aria-label', label)
+        if (describedBy !== '') textarea.setAttribute('aria-describedby', describedBy)
+        if (invalid) textarea.setAttribute('aria-invalid', 'true')
+        textarea.addEventListener('input', () => {
+          callbacks.current.onInput(textarea.value)
+        })
+        textarea.addEventListener('keydown', (event) => {
+          if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return
+          if (event.shiftKey || event.altKey) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (!event.isComposing && !event.repeat) callbacks.current.onSave()
+        })
+        root.append(style, textarea)
+        textareaRef.current = textarea
+        return () => {
+          textareaRef.current = null
+          root.replaceChildren()
+        }
+      }, [])
+
+      useLayoutEffect(() => {
+        const textarea = textareaRef.current
+        if (textarea === null) return
+        textarea.disabled = disabled
+      }, [disabled, textareaRef])
+
+      useLayoutEffect(() => {
+        const textarea = textareaRef.current
+        if (textarea === null) return
+        textarea.setAttribute('aria-label', label)
+        if (invalid) textarea.setAttribute('aria-invalid', 'true')
+        else textarea.removeAttribute('aria-invalid')
+      }, [invalid, label, textareaRef])
+
+      return h('div', {
+        ref: hostRef,
+        'data-prompt-shadow-editor': '',
+        style: { display: 'block', width: '100%', marginTop: '6px' },
+      })
+    }
+
+    /**
      * @param {object} props - injected settings/actions plus the standard Session slot props.
      * @returns {React.ReactElement | null} the header action and its prompt popover.
      */
@@ -446,7 +530,6 @@ window.__ModuleLoader__.load({
       const [editingIndex, setEditingIndex] = useState(null)
       const [editText, setEditText] = useState('')
       const [editError, setEditError] = useState('')
-      const [editFocused, setEditFocused] = useState(false)
       const [savingEdit, setSavingEdit] = useState(false)
       const [sendingPrompt, setSendingPrompt] = useState(null)
       const [panelMessage, setPanelMessage] = useState(null)
@@ -498,7 +581,6 @@ window.__ModuleLoader__.load({
         setEditingIndex(null)
         setEditText('')
         setEditError('')
-        setEditFocused(false)
         setPanelMessage(null)
       }, [])
 
@@ -582,7 +664,6 @@ window.__ModuleLoader__.load({
         setEditingIndex(null)
         setEditText('')
         setEditError('')
-        setEditFocused(false)
         if (index !== null) {
           requestAnimationFrame(() => {
             panelRef.current?.querySelector(`[data-prompt-edit="${index}"]`)?.focus()
@@ -595,7 +676,6 @@ window.__ModuleLoader__.load({
         setEditingIndex(index)
         setEditText(prompts[index] ?? '')
         setEditError('')
-        setEditFocused(false)
         setPanelMessage(null)
       }, [prompts, savingEdit, sendingPrompt])
 
@@ -629,11 +709,13 @@ window.__ModuleLoader__.load({
         setSavingEdit(true)
         setEditError('')
         setPanelMessage(null)
+        let restoreEditorFocus = false
         try {
           const saved = await form.set('prompts', nextPrompts)
           if (!saved) {
             setEditError('保存失败，请稍后重试。')
             setLiveMessage('提示词保存失败，请稍后重试。')
+            restoreEditorFocus = true
             return
           }
           setEditingIndex(null)
@@ -649,8 +731,12 @@ window.__ModuleLoader__.load({
           setEditError(`保存失败：${message}`)
           setLiveMessage(`提示词保存失败：${message}`)
           console.error('[run-script-button] prompt save failed', error)
+          restoreEditorFocus = true
         } finally {
           setSavingEdit(false)
+          if (restoreEditorFocus) {
+            requestAnimationFrame(() => editRef.current?.focus())
+          }
         }
       }, [editText, editingIndex, form, prompts, savingEdit, snapshot.writable])
 
@@ -728,7 +814,16 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (editingIndex === null) return undefined
-        const frame = requestAnimationFrame(() => editRef.current?.focus())
+        const frame = requestAnimationFrame(() => {
+          const editor = editRef.current
+          if (editor === null) return
+          editor.focus()
+          try {
+            editor.setSelectionRange(editor.value.length, editor.value.length)
+          } catch {
+            // Selection APIs are unavailable on some test doubles; focus still works.
+          }
+        })
         return () => cancelAnimationFrame(frame)
       }, [editingIndex])
 
@@ -955,8 +1050,7 @@ window.__ModuleLoader__.load({
               backgroundColor: 'var(--dsw-alias-bg-layer-1)',
             },
           },
-          h('label', {
-            htmlFor: `${menuId}-prompt-${index}`,
+          h('span', {
             style: {
               display: 'block',
               fontSize: '12px',
@@ -964,48 +1058,18 @@ window.__ModuleLoader__.load({
               color: 'var(--dsw-alias-label-tertiary)',
             },
           }, `编辑第 ${index + 1} 条提示词`),
-          h('textarea', {
-            id: `${menuId}-prompt-${index}`,
-            ref: editRef,
-            value: editText,
+          h(PromptTextEditor, {
+            initialValue: editText,
+            label: `编辑第 ${index + 1} 条提示词`,
+            describedBy: editHelperId,
             disabled: savingEdit,
-            'aria-invalid': editEmpty ? 'true' : undefined,
-            'aria-describedby': editHelperId,
-            rows: Math.min(4, Math.max(2, editText.split('\n').length)),
-            onChange: (event) => {
-              setEditText(event.target.value)
+            invalid: editEmpty,
+            textareaRef: editRef,
+            onInput: (value) => {
+              setEditText(value)
               setEditError('')
             },
-            onFocus: () => { setEditFocused(true) },
-            onBlur: () => { setEditFocused(false) },
-            onKeyDown: (event) => {
-              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-                event.preventDefault()
-                void saveEdit()
-              }
-            },
-            style: {
-              display: 'block',
-              boxSizing: 'border-box',
-              width: '100%',
-              minHeight: '56px',
-              maxHeight: '180px',
-              marginTop: '6px',
-              padding: '8px 9px',
-              resize: 'vertical',
-              border: `1px solid ${editFocused
-                ? 'var(--dsw-alias-state-business-primary)'
-                : editEmpty
-                  ? 'var(--dsw-alias-state-error-primary)'
-                  : 'var(--dsw-alias-border-l2)'}`,
-              borderRadius: 'var(--dsw-radius-sm)',
-              background: 'var(--dsw-alias-bg-base)',
-              color: 'var(--dsw-alias-label-primary)',
-              font: 'inherit',
-              fontSize: '13px',
-              lineHeight: '20px',
-              outline: 'none',
-            },
+            onSave: () => { void saveEdit() },
           }),
           editError === ''
             ? null
@@ -1187,7 +1251,7 @@ window.__ModuleLoader__.load({
             'data-run-script-prompt-menu': '',
             onMouseDown: (event) => {
               if (event.target instanceof Element
-                && event.target.closest('button, textarea, input, select, a, label, [role="button"]') !== null) return
+                && event.target.closest('button, textarea, input, select, a, label, [data-prompt-shadow-editor], [role="button"]') !== null) return
               event.preventDefault()
               panelRef.current?.focus()
             },
