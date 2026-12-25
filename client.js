@@ -168,6 +168,22 @@ window.__ModuleLoader__.load({
       }))
     }
 
+    function dragHandleIcon() {
+      return h('svg', {
+        width: 12,
+        height: 16,
+        viewBox: '0 0 12 16',
+        'aria-hidden': true,
+        style: { flex: 'none', display: 'block' },
+      },
+      h('circle', { cx: 3.5, cy: 4, r: 1.15, fill: 'currentColor' }),
+      h('circle', { cx: 8.5, cy: 4, r: 1.15, fill: 'currentColor' }),
+      h('circle', { cx: 3.5, cy: 8, r: 1.15, fill: 'currentColor' }),
+      h('circle', { cx: 8.5, cy: 8, r: 1.15, fill: 'currentColor' }),
+      h('circle', { cx: 3.5, cy: 12, r: 1.15, fill: 'currentColor' }),
+      h('circle', { cx: 8.5, cy: 12, r: 1.15, fill: 'currentColor' }))
+    }
+
     /** Keep the menu at five rows even if an older/hand-edited config is short. */
     function normalizePrompts(raw) {
       const source = Array.isArray(raw) ? raw : []
@@ -532,16 +548,22 @@ window.__ModuleLoader__.load({
       const [editError, setEditError] = useState('')
       const [savingEdit, setSavingEdit] = useState(false)
       const [sendingPrompt, setSendingPrompt] = useState(null)
+      const [savingOrder, setSavingOrder] = useState(false)
+      const [dragState, setDragState] = useState(null)
       const [panelMessage, setPanelMessage] = useState(null)
+      const promptActionBusy = savingEdit || sendingPrompt !== null || savingOrder
+      const promptInteractionLocked = promptActionBusy || editingIndex !== null
       const inFlight = useRef(false)
       const rootRef = useRef(null)
       const arrowRef = useRef(null)
       const panelRef = useRef(null)
+      const listRef = useRef(null)
       const editRef = useRef(null)
       const menuOpenRef = useRef(false)
       const actionBusyRef = useRef(false)
+      const dragRef = useRef(null)
       menuOpenRef.current = menuOpen
-      actionBusyRef.current = savingEdit || sendingPrompt !== null
+      actionBusyRef.current = promptActionBusy
       const menuId = useId()
       const headingId = useId()
       const Portal = typeof useDocumentPortal === 'function' ? useDocumentPortal() : React.Fragment
@@ -578,6 +600,8 @@ window.__ModuleLoader__.load({
         if (restoreFocus) arrowRef.current?.focus()
         setMenuOpen(false)
         setMenuPosition(null)
+        dragRef.current = null
+        setDragState(null)
         setEditingIndex(null)
         setEditText('')
         setEditError('')
@@ -672,12 +696,12 @@ window.__ModuleLoader__.load({
       }, [editingIndex])
 
       const beginEdit = useCallback((index) => {
-        if (sendingPrompt !== null || savingEdit) return
+        if (promptInteractionLocked) return
         setEditingIndex(index)
         setEditText(prompts[index] ?? '')
         setEditError('')
         setPanelMessage(null)
-      }, [prompts, savingEdit, sendingPrompt])
+      }, [promptInteractionLocked, prompts])
 
       const saveEdit = useCallback(async () => {
         if (editingIndex === null || savingEdit) return
@@ -741,7 +765,7 @@ window.__ModuleLoader__.load({
       }, [editText, editingIndex, form, prompts, savingEdit, snapshot.writable])
 
       const sendPromptAt = useCallback(async (index) => {
-        if (sendingPrompt !== null || editingIndex !== null || savingEdit) return
+        if (promptInteractionLocked) return
         const text = prompts[index] ?? ''
         if (text.trim() === '') {
           setPanelMessage({ tone: 'error', text: '这条提示词为空，请先编辑后再发送。' })
@@ -766,7 +790,128 @@ window.__ModuleLoader__.load({
         } finally {
           setSendingPrompt(null)
         }
-      }, [closeMenu, editingIndex, prompts, savingEdit, sendPrompt, sendingPrompt])
+      }, [closeMenu, promptInteractionLocked, prompts, sendPrompt])
+
+      const persistPromptOrder = useCallback(async (fromIndex, toIndex) => {
+        if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0
+          || fromIndex >= prompts.length || toIndex >= prompts.length) return
+        if (snapshot.writable === false) {
+          setPanelMessage({ tone: 'error', text: '当前配置为只读，无法保存排序。' })
+          setLiveMessage('当前配置为只读，无法保存提示词顺序')
+          return
+        }
+        const nextPrompts = prompts.slice()
+        const [moved] = nextPrompts.splice(fromIndex, 1)
+        nextPrompts.splice(toIndex, 0, moved)
+        setSavingOrder(true)
+        setPanelMessage(null)
+        setLiveMessage(`正在保存提示词顺序：第 ${fromIndex + 1} 条移到第 ${toIndex + 1} 条`)
+        try {
+          const saved = await form.set('prompts', nextPrompts)
+          if (!saved) {
+            setPanelMessage({ tone: 'error', text: '顺序保存失败，请稍后重试。' })
+            setLiveMessage('提示词顺序保存失败，请稍后重试。')
+            return
+          }
+          setPanelMessage({
+            tone: 'success',
+            text: `第 ${fromIndex + 1} 条已移到第 ${toIndex + 1} 条，顺序已保存。`,
+          })
+          setLiveMessage(`提示词顺序已保存，第 ${fromIndex + 1} 条已移到第 ${toIndex + 1} 条`)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          setPanelMessage({ tone: 'error', text: `顺序保存失败：${message}` })
+          setLiveMessage(`提示词顺序保存失败：${message}`)
+          console.error('[run-script-button] prompt reorder save failed', error)
+        } finally {
+          setSavingOrder(false)
+        }
+      }, [form, prompts, snapshot.writable])
+
+      const findInsertionIndex = useCallback((clientY) => {
+        const list = listRef.current
+        if (list === null) return null
+        const rows = list.querySelectorAll('[data-prompt-row]')
+        for (let index = 0; index < rows.length; index += 1) {
+          const rect = rows[index].getBoundingClientRect()
+          if (clientY < rect.top + rect.height / 2) return index
+        }
+        return rows.length
+      }, [])
+
+      const beginPromptDrag = useCallback((event, index) => {
+        if (event.button !== 0 || promptInteractionLocked || dragRef.current !== null) return
+        event.preventDefault()
+        const drag = {
+          pointerId: event.pointerId,
+          fromIndex: index,
+          insertion: index + 1,
+        }
+        dragRef.current = drag
+        setDragState(drag)
+        setPanelMessage(null)
+        setLiveMessage(`正在拖动第 ${index + 1} 条提示词`)
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId)
+        } catch {
+          // Pointer capture is optional; row bounds still drive the drop target.
+        }
+      }, [promptInteractionLocked])
+
+      const movePromptDrag = useCallback((event) => {
+        const drag = dragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        event.preventDefault()
+        const insertion = findInsertionIndex(event.clientY)
+        if (insertion === null || insertion === drag.insertion) return
+        drag.insertion = insertion
+        setDragState({ ...drag })
+      }, [findInsertionIndex])
+
+      const cancelPromptDrag = useCallback(() => {
+        const drag = dragRef.current
+        if (drag === null) return
+        dragRef.current = null
+        setDragState(null)
+        setLiveMessage('已取消调整提示词顺序')
+        try {
+          panelRef.current?.querySelector(`[data-prompt-drag="${drag.fromIndex}"]`)
+            ?.releasePointerCapture(drag.pointerId)
+        } catch {
+          // Capture may already belong to the browser after pointer cancellation.
+        }
+      }, [])
+
+      const finishPromptDrag = useCallback((event, cancelled = false) => {
+        const drag = dragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        dragRef.current = null
+        setDragState(null)
+        try {
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+            event.currentTarget.releasePointerCapture(event.pointerId)
+          }
+        } catch {
+          // The browser may have released capture already.
+        }
+        if (cancelled) {
+          setLiveMessage('已取消调整提示词顺序')
+          return
+        }
+        const target = drag.insertion > drag.fromIndex ? drag.insertion - 1 : drag.insertion
+        if (target === drag.fromIndex) {
+          setLiveMessage('提示词顺序未改变')
+          return
+        }
+        void persistPromptOrder(drag.fromIndex, target)
+      }, [persistPromptOrder])
+
+      const losePromptDrag = useCallback((event) => {
+        const drag = dragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        dragRef.current = null
+        setDragState(null)
+      }, [])
 
       // Positioning is cached and refreshed by the browser before paint; the
       // panel is portaled outside the header so the conversation column cannot
@@ -843,6 +988,10 @@ window.__ModuleLoader__.load({
           if (actionBusyRef.current) return
           event.preventDefault()
           event.stopPropagation()
+          if (dragRef.current !== null) {
+            cancelPromptDrag()
+            return
+          }
           if (editingIndex !== null) {
             cancelEdit()
             return
@@ -865,7 +1014,7 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', onKeyDown, true)
           document.removeEventListener('focusin', onFocusIn)
         }
-      }, [cancelEdit, closeMenu, editingIndex, menuOpen])
+      }, [cancelEdit, cancelPromptDrag, closeMenu, editingIndex, menuOpen])
 
       // The component hides itself while the configured switch is off, and
       // waits for the first settings snapshot so the label does not flash.
@@ -873,8 +1022,6 @@ window.__ModuleLoader__.load({
       if (!enabled) return null
 
       const busy = activity !== null
-      const promptInteractionLocked = sendingPrompt !== null || editingIndex !== null || savingEdit
-      const promptActionBusy = sendingPrompt !== null || savingEdit
       const accessibleLabel = activity === 'run'
         ? `${label}，正在运行`
         : activity === 'choose'
@@ -1126,26 +1273,97 @@ window.__ModuleLoader__.load({
         }
 
         const empty = prompt.trim() === ''
-        const sendDisabled = promptInteractionLocked || empty
+        const rowInteractionLocked = promptInteractionLocked || dragState !== null
+        const sendDisabled = rowInteractionLocked || empty
         const sendTitle = empty
           ? '提示词为空，请先编辑'
           : editingIndex !== null
             ? '请先保存或取消当前编辑'
-            : sendingPrompt !== null
-              ? '正在发送提示词'
-              : `发送：${prompt}`
-        const editTitle = promptInteractionLocked ? '请先完成当前操作' : `编辑第 ${index + 1} 条提示词`
+            : savingOrder
+              ? '正在保存顺序，请稍候'
+              : sendingPrompt !== null
+                ? '正在发送提示词'
+                : `发送：${prompt}`
+        const editTitle = rowInteractionLocked ? '请先完成当前操作' : `编辑第 ${index + 1} 条提示词`
+        let dropEdge = null
+        if (dragState !== null) {
+          const target = dragState.insertion > dragState.fromIndex
+            ? dragState.insertion - 1
+            : dragState.insertion
+          if (target !== dragState.fromIndex) {
+            if (index === dragState.insertion) dropEdge = 'top'
+            else if (dragState.insertion === prompts.length && index === prompts.length - 1) {
+              dropEdge = 'bottom'
+            }
+          }
+        }
+        const dragActive = dragState !== null && dragState.fromIndex === index
         return h('div', {
           key: index,
           role: 'listitem',
+          'data-prompt-row': String(index),
           style: {
+            position: 'relative',
             display: 'flex',
             alignItems: 'stretch',
             gap: '2px',
             minWidth: '0',
             borderRadius: 'var(--dsw-radius-md)',
+            opacity: dragActive ? 0.55 : 1,
           },
         },
+        dropEdge === null ? null : h('div', {
+          'aria-hidden': true,
+          style: {
+            position: 'absolute',
+            left: '2px',
+            right: '2px',
+            top: dropEdge === 'top' ? '-3px' : 'auto',
+            bottom: dropEdge === 'bottom' ? '-3px' : 'auto',
+            zIndex: 1,
+            height: '2px',
+            borderRadius: '1px',
+            backgroundColor: 'var(--dsw-alias-state-business-primary)',
+            pointerEvents: 'none',
+          },
+        }),
+        h('button', {
+          type: 'button',
+          'data-prompt-drag': String(index),
+          title: promptInteractionLocked ? '请先完成当前操作' : '按住拖动调整顺序',
+          'aria-label': `拖动第 ${index + 1} 条提示词以调整顺序`,
+          disabled: promptInteractionLocked,
+          onPointerDown: (event) => beginPromptDrag(event, index),
+          onPointerMove: movePromptDrag,
+          onPointerUp: (event) => finishPromptDrag(event, false),
+          onPointerCancel: (event) => finishPromptDrag(event, true),
+          onLostPointerCapture: losePromptDrag,
+          onMouseEnter: hoverOn(`drag-${index}`),
+          onMouseLeave: hoverOff(`drag-${index}`),
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flex: 'none',
+            alignSelf: 'stretch',
+            width: '22px',
+            margin: 0,
+            padding: 0,
+            border: 0,
+            borderRadius: 'var(--dsw-radius-sm)',
+            backgroundColor: dragActive || hoveredControl === `drag-${index}`
+              ? 'var(--dsw-alias-interactive-bg-hover)'
+              : 'transparent',
+            color: dragActive
+              ? 'var(--dsw-alias-state-business-primary)'
+              : 'var(--dsw-alias-label-tertiary)',
+            cursor: promptInteractionLocked ? 'default' : dragActive ? 'grabbing' : 'grab',
+            opacity: promptInteractionLocked ? 0.45 : 1,
+            touchAction: 'none',
+            userSelect: 'none',
+            appearance: 'none',
+          },
+        }, dragHandleIcon()),
         h('button', {
           type: 'button',
           'data-prompt-send': String(index),
@@ -1159,11 +1377,10 @@ window.__ModuleLoader__.load({
           style: {
             display: 'flex',
             alignItems: 'flex-start',
-            gap: '8px',
             flex: '1 1 auto',
             minWidth: '0',
             margin: 0,
-            padding: '8px 8px 8px 10px',
+            padding: '8px 8px 8px 4px',
             border: 0,
             borderRadius: 'var(--dsw-radius-sm)',
             backgroundColor: hoveredControl === `send-${index}` && !sendDisabled
@@ -1182,23 +1399,6 @@ window.__ModuleLoader__.load({
           },
         },
         h('span', {
-          'aria-hidden': true,
-          style: {
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flex: 'none',
-            width: '20px',
-            height: '20px',
-            borderRadius: 'var(--dsw-radius-xs)',
-            backgroundColor: 'var(--dsw-alias-bg-layer-2)',
-            color: 'var(--dsw-alias-label-tertiary)',
-            fontSize: '11px',
-            fontWeight: 500,
-            lineHeight: '20px',
-          },
-        }, sendingPrompt === index ? '…' : String(index + 1)),
-        h('span', {
           style: {
             flex: '1 1 auto',
             minWidth: '0',
@@ -1211,7 +1411,7 @@ window.__ModuleLoader__.load({
           'data-prompt-edit': String(index),
           title: editTitle,
           'aria-label': `编辑第 ${index + 1} 条提示词`,
-          disabled: promptInteractionLocked,
+          disabled: rowInteractionLocked,
           onClick: () => beginEdit(index),
           onMouseEnter: hoverOn(`edit-${index}`),
           onMouseLeave: hoverOff(`edit-${index}`),
@@ -1226,7 +1426,7 @@ window.__ModuleLoader__.load({
             padding: '0 8px',
             border: 0,
             borderRadius: 'var(--dsw-radius-sm)',
-            backgroundColor: hoveredControl === `edit-${index}` && !promptInteractionLocked
+            backgroundColor: hoveredControl === `edit-${index}` && !rowInteractionLocked
               ? 'var(--dsw-alias-interactive-bg-hover)'
               : 'transparent',
             color: 'var(--dsw-alias-label-tertiary)',
@@ -1234,8 +1434,8 @@ window.__ModuleLoader__.load({
             fontSize: '12px',
             lineHeight: '18px',
             whiteSpace: 'nowrap',
-            cursor: promptInteractionLocked ? 'default' : 'pointer',
-            opacity: promptInteractionLocked ? 0.45 : 1,
+            cursor: rowInteractionLocked ? 'default' : 'pointer',
+            opacity: rowInteractionLocked ? 0.45 : 1,
             appearance: 'none',
           },
         }, editIcon(), h('span', null, '编辑')))
@@ -1317,8 +1517,9 @@ window.__ModuleLoader__.load({
               fontSize: '12px',
               lineHeight: '18px',
             },
-          }, '点击提示词直接发送；点「编辑」可修改并保存。')),
+          }, '拖动左侧手柄可排序；点击提示词发送，点「编辑」修改并保存。')),
           h('div', {
+            ref: listRef,
             role: 'list',
             style: {
               display: 'flex',
@@ -1357,7 +1558,7 @@ window.__ModuleLoader__.load({
                   overflowWrap: 'anywhere',
                 },
               }, panelMessage.text)
-            : sendingPrompt !== null
+            : dragState !== null
               ? h('span', {
                   style: {
                     minWidth: 0,
@@ -1365,17 +1566,35 @@ window.__ModuleLoader__.load({
                     fontSize: '12px',
                     lineHeight: '18px',
                   },
-                }, `正在发送第 ${sendingPrompt + 1} 条提示词…`)
-              : h('span', {
+                }, '拖动到目标位置后松开鼠标。')
+              : savingOrder
+                ? h('span', {
+                    style: {
+                      minWidth: 0,
+                      color: 'var(--dsw-alias-label-secondary)',
+                      fontSize: '12px',
+                      lineHeight: '18px',
+                    },
+                  }, '正在保存顺序…')
+                : sendingPrompt !== null
+                  ? h('span', {
+                      style: {
+                        minWidth: 0,
+                        color: 'var(--dsw-alias-label-secondary)',
+                        fontSize: '12px',
+                        lineHeight: '18px',
+                      },
+                    }, `正在发送第 ${sendingPrompt + 1} 条提示词…`)
+                  : h('span', {
                   style: {
                     minWidth: 0,
                     color: 'var(--dsw-alias-label-tertiary)',
                     fontSize: '12px',
                     lineHeight: '18px',
                   },
-                }, editingIndex === null
-                  ? '所有会话共用；修改会保存到配置。'
-                  : '请先保存或取消当前编辑。'),
+                    }, editingIndex === null
+                      ? '所有会话共用；修改会保存到配置。'
+                      : '请先保存或取消当前编辑。'),
           h('button', {
             type: 'button',
             title: '收起常用提示词',

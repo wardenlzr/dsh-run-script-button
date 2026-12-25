@@ -2,7 +2,7 @@
 
 English | [中文](README.md)
 
-Adds a fixed button to the left of the session header's More actions button. Clicking the button body runs a configured local `.bat`, `.cmd`, or `.ps1` file without involving the model; the command lifecycle and output appear as a command result card in the conversation. A running card directly shows the last 10 log lines and keeps refreshing them while the script runs. The chevron on the button's right opens five reusable prompts: click one to send it directly to the current session, or edit and save them in place.
+Adds a fixed button to the left of the session header's More actions button. Clicking the button body runs a configured local `.bat`, `.cmd`, or `.ps1` file without involving the model; the command lifecycle and output appear as a command result card in the conversation. A running card directly shows the last 10 log lines and keeps refreshing them while the script runs. The chevron on the button's right opens five reusable prompts: click one to send it directly to the current session, edit them in place, or drag their handles to reorder them.
 
 ## Compatibility
 
@@ -15,14 +15,16 @@ Supports DSH `>=0.2.2-rc.5 <0.4.0-0`; this release was verified on DSH `0.3.0-rc
 3. **Right-click** it to open the native file picker on the host desktop (filtered to `.bat`, `.cmd`, and `.ps1`), starting in the current session's working directory (the current workspace directory). Choosing a script saves it **for the current workspace only** and changes the button label to the filename; the button updates immediately. Other workspaces are unaffected.
 4. **Click the `﹀` chevron** on the right to open five reusable prompts below the button. Clicking any prompt sends it as an ordinary user message to the current session; if the session is already running, the normal queue rules apply.
 5. Click **Edit** on a prompt row to change its text in place, then click **Save** (or press `Ctrl+Enter`). Saving writes the change to this profile's plugin configuration, so it survives later sessions and restarts. A prompt cannot be empty.
-6. The exit code, output, and log path appear in the conversation's command result card.
-7. If the script does not exit within the wait window, the card reports that it is still running and the script continues in the background while its log file keeps growing. The card then shows the last 10 log lines, refreshes them about once a second while the process runs, and keeps the final 10-line tail plus the exit code after the process exits.
+6. Press and hold the six-dot handle on the left of a prompt row, drag it up or down, then release to reorder the prompts. The new order is saved automatically and also accepts drops at either end or between any two rows.
+7. The exit code, output, and log path appear in the conversation's command result card.
+8. If the script does not exit within the wait window, the card reports that it is still running and the script continues in the background while its log file keeps growing. The card then shows the last 10 log lines, refreshes them about once a second while the process runs, and keeps the final 10-line tail plus the exit code after the process exits.
 
 The default configuration points at the bundled `sample.ps1`; the button shows only the filename (no "运行" prefix). Button text is capped at 5 Han characters or 10 English characters, with `...` for overflow; the full name remains in the tooltip and accessible name. Use the button's right-click picker to select your own script after trying it.
 
 ### Reusable prompts
 
 - The popover always shows five prompts. The bundled defaults cover common coding-session follow-ups: continuing the task, running tests, reviewing the current changes, investigating a recent build/runtime error, and summarizing progress. Each row can be changed to your own wording.
+- Press and hold a row's six-dot handle to drag it up or down. Releasing saves the new order through the settings form, so the open list and later sessions use it; a failed save shows the reason and keeps the old order.
 - Clicking a prompt's text sends its currently saved value to the session that owns the button. Sending reuses DSH's normal composer submission path, closes the popover on success, and shows the reason at the bottom of the popover on failure.
 - Click **Edit** on a row to enter editing mode, then **Save** to commit. Unsaved text is discarded on Cancel, Escape, outside click, or closing the popover; a failed save keeps the editor open with the error.
 - Prompts are global (not per-workspace) and live in the `prompts` config field, in order. The config schema requires exactly five non-empty strings.
@@ -80,7 +82,7 @@ These fields are declared volatile (DSH's configuration system can hot-update th
 | `maxOutputChars` | `2000` | Maximum characters shown from stdout and from stderr (tail retained) |
 | `tailLines` | `10` | Number of recent log lines the running card shows and keeps refreshing (1–100) |
 | `workspaces` | `{}` | Per-workspace `{ script, label }` overrides keyed by workspace directory; workspaces without an entry fall back to the global `script` / `label` |
-| `prompts` | five built-in coding prompts | The five reusable prompts shown under the chevron; exactly five non-empty strings, persisted when edited and saved in the popover |
+| `prompts` | five built-in coding prompts | The five reusable prompts and their order under the chevron; exactly five non-empty strings, editable, reorderable, and persisted from the popover |
 
 Only `.bat`, `.cmd`, and `.ps1` are supported. `.ps1` runs through Windows PowerShell 5.1 with `-ExecutionPolicy Bypass -File`; if group policy enforces signatures the system rejects it and a `.bat` wrapper is the workaround.
 
