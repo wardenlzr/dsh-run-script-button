@@ -6,7 +6,7 @@ Adds a fixed button to the left of the session header's More actions button. Cli
 
 ## Compatibility
 
-Supports DSH `>=0.2.2-rc.5 <0.5.0-0`; this release was verified on DSH `0.4.0-rc.1`.
+This release was verified on DSH `0.4.0-rc.1`. The plugin does not declare a DSH version ceiling; future DSH releases with breaking changes may require a plugin update.
 
 ## Usage
 
