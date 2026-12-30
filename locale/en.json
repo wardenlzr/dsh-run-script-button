@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Run script button",
-    "description": "Adds a one-click button beside the session header's More actions menu that runs a configured local .bat, .cmd, or .ps1 script. A chevron opens five editable, reorderable, persisted prompt shortcuts that send directly to the current session; a running result card shows and refreshes the last lines of its log, and the log directory keeps only the newest 5 files. The button label, script path, arguments, working directory, wait time, tail line count, and prompts are configuration fields."
+    "description": "Adds a one-click button beside the session header's More actions menu that runs the local .bat, .cmd, or .ps1 script chosen for the current session. Right-click chooses and remembers a script per session; a chevron opens per-session prompt shortcuts that can be added, edited, deleted, and reordered (five defaults, up to 20) and sent directly to the current session. A running result card shows and refreshes the last lines of its log, and the log directory keeps only the newest 5 files. The button label, default script path, arguments, working directory, wait time, tail line count, and default prompts are configuration fields."
   }
 }

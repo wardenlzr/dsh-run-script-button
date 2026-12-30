@@ -51,11 +51,21 @@ export const Config = z.object({
   tailLines: z.number().default(10).volatile(),
   /**
    * Per-workspace script overrides, keyed by a normalized workspace directory
-   * path. Each entry carries its own `script` and `label`; workspaces that have
-   * no entry fall back to the global `script` / `label` above. Declared volatile
-   * so choosing a script in one workspace hot-updates without a restart.
+   * path. Sessions without their own entry use this legacy fallback before the
+   * global `script` / `label` above. Declared volatile so config edits apply
+   * without a restart.
    */
   workspaces: z.dict(z.object({
+    script: z.string(),
+    label: z.string(),
+  })).default({}).volatile(),
+  /**
+   * Per-session script overrides, keyed by Session id. Choosing a script from
+   * the header button writes only this map, so other sessions keep their own
+   * effective script even when they share a workspace. Declared volatile so
+   * the button label and the next run pick up the choice without a restart.
+   */
+  sessions: z.dict(z.object({
     script: z.string(),
     label: z.string(),
   })).default({}).volatile(),
@@ -148,6 +158,11 @@ export function readWorkspaceOverride(config, directory) {
  */
 export function effectiveForWorkspace(config, directory, settings) {
   const override = readWorkspaceOverride(config, directory)
+  return pickOverride(override, settings)
+}
+
+/** Resolve one script override entry, falling back to `fallback` when it is absent or incomplete. */
+function pickOverride(override, fallback) {
   if (override !== undefined && override !== null && typeof override === 'object') {
     const script = String(override.script ?? '').trim()
     const label = String(override.label ?? '').trim()
@@ -155,7 +170,42 @@ export function effectiveForWorkspace(config, directory, settings) {
       return { script, label: label === '' ? basename(resolvePath(script)) : label }
     }
   }
-  return { script: settings.script, label: settings.label }
+  return fallback
+}
+
+/** Read one per-session script override by exact Session id. */
+export function readSessionOverride(config, sessionId) {
+  const id = sessionId === undefined || sessionId === null ? '' : String(sessionId)
+  if (id === '') return undefined
+  const table = readField(config, 'sessions', {})
+  if (table === null || typeof table !== 'object') return undefined
+  return Object.prototype.hasOwnProperty.call(table, id) ? table[id] : undefined
+}
+
+/**
+ * Resolve the effective script and label for one Session. The precedence is:
+ * per-session override, legacy per-workspace override, then global defaults.
+ */
+export function effectiveForSession(config, sessionId, workspaceDirectory, settings) {
+  const sessionOverride = readSessionOverride(config, sessionId)
+  const workspaceSelection = effectiveForWorkspace(config, workspaceDirectory, settings)
+  return pickOverride(sessionOverride, workspaceSelection)
+}
+
+/**
+ * Return a config copy whose `sessions` table records only this Session's
+ * chosen script. Every other Session, workspace entry, and global default is
+ * preserved unchanged.
+ */
+export function withSessionScript(current, sessionId, selectedPath) {
+  const id = sessionId === undefined || sessionId === null ? '' : String(sessionId)
+  if (id.trim() === '') throw new Error('无法确定当前会话，脚本未保存')
+  const script = String(selectedPath ?? '').trim()
+  if (script === '') throw new Error('未选择脚本文件')
+  const previous = readField(current, 'sessions', {})
+  const nextSessions = previous !== null && typeof previous === 'object' ? { ...previous } : {}
+  nextSessions[id] = { script, label: basename(script) }
+  return { ...current, sessions: nextSessions }
 }
 
 /** Read the invoker's current workspace directory, or '' when unavailable. */
@@ -168,6 +218,12 @@ function readSessionWorkspace(ctx, invocation) {
   } catch {
     return ''
   }
+}
+
+/** Read the command invoker's exact Session id, or '' when unavailable. */
+function readSessionId(invocation) {
+  const id = invocation?.agent?.session?.id
+  return typeof id === 'string' ? id : ''
 }
 
 /** Expand `%VAR%` references and a leading `~`; resolve relative paths against the plugin directory. */
@@ -871,8 +927,10 @@ export function apply(ctx, config) {
       const settings = readConfig(config)
       if (!settings.enabled) return { kind: 'error', text: '运行脚本按钮已禁用' }
       if (String(invocation?.rawInput ?? '').trim().toLowerCase() === 'choose') {
-        // The invoker's current workspace directory is both the picker's start
-        // folder and the key under which the chosen script is saved.
+        const sessionId = readSessionId(invocation)
+        if (sessionId === '') return { kind: 'error', text: '无法确定当前会话，脚本未保存' }
+        // The invoker's current workspace directory is the preferred picker
+        // start folder; the chosen script itself is saved under the Session id.
         const workspaceDirectory = readSessionWorkspace(ctx, invocation)
         let initialDirectory = ''
         if (workspaceDirectory !== '') {
@@ -881,7 +939,7 @@ export function apply(ctx, config) {
           } catch {}
         }
         if (initialDirectory === '') {
-          const currentScript = resolvePath(settings.script)
+          const currentScript = resolvePath(effectiveForSession(config, sessionId, workspaceDirectory, settings).script)
           if (currentScript !== '') {
             try {
               const directory = dirname(currentScript)
@@ -896,35 +954,22 @@ export function apply(ctx, config) {
         const entry = ctx.fiber?.entry
         const editor = ctx.get('configEditor')
         if (entry === undefined || editor === undefined) {
-          return { kind: 'error', text: `无法保存配置；请手动把 script 设为 ${selectedPath}` }
+          return { kind: 'error', text: '无法保存脚本配置；当前 profile 不支持配置编辑' }
         }
-        const chosenLabel = basename(selectedPath)
-        const key = workspaceKey(workspaceDirectory)
         try {
-          await editor.edit(entry, (current) => {
-            // With a known workspace, save ONLY under that workspace so other
-            // workspaces keep their own scripts. Without one, keep the legacy
-            // global behaviour for backwards compatibility.
-            if (key !== '') {
-              const previous = readWorkspaceOverrides(current)
-              const nextWorkspaces = { ...previous }
-              nextWorkspaces[key] = { script: selectedPath, label: chosenLabel }
-              return { ...current, workspaces: nextWorkspaces }
-            }
-            return { ...current, script: selectedPath, label: chosenLabel }
-          })
+          await editor.edit(entry, current => withSessionScript(current, sessionId, selectedPath))
         } catch (error) {
           return {
             kind: 'error',
             text: `保存脚本配置失败：${error instanceof Error ? error.message : String(error)}`,
           }
         }
-        const scope = key === '' ? '' : `（仅工作区 ${workspaceDirectory}）`
-        return { kind: 'success', text: `已配置脚本：${selectedPath}${scope}` }
+        return { kind: 'success', text: `已配置脚本：${selectedPath}（仅当前会话）` }
       }
-      // Left-click runs the effective script for the invoker's workspace.
+      // Left-click runs this Session's effective script.
+      const sessionId = readSessionId(invocation)
       const workspaceDirectory = readSessionWorkspace(ctx, invocation)
-      const effective = effectiveForWorkspace(config, workspaceDirectory, settings)
+      const effective = effectiveForSession(config, sessionId, workspaceDirectory, settings)
       const scriptPath = resolvePath(effective.script)
       if (scriptPath === '') return { kind: 'error', text: '未配置脚本路径（script）' }
       try {

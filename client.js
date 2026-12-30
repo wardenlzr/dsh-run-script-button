@@ -83,8 +83,27 @@ window.__ModuleLoader__.load({
         ? normalized.toLowerCase()
         : normalized
     }
-    /** Compute the same effective label the Host uses for this workspace. */
-    function effectiveLabel(value, workspaceDirectory) {
+    /** Read a label from one script override entry; an omitted label falls back to the script basename. */
+    function labelFromOverride(entry) {
+      if (entry === null || entry === undefined || typeof entry !== 'object') return ''
+      const label = String(entry.label ?? '').trim()
+      if (label !== '') return label
+      const script = String(entry.script ?? '').trim()
+      if (script !== '') return script.split(/[\\/]/).pop()
+      return ''
+    }
+
+    /**
+     * Compute the same effective label the Host uses for this Session:
+     * per-session override, legacy workspace override, then global default.
+     */
+    function effectiveLabel(value, workspaceDirectory, sessionId) {
+      const id = sessionId === undefined || sessionId === null ? '' : String(sessionId)
+      const sessionOverrides = value?.sessions
+      if (id !== '' && sessionOverrides && typeof sessionOverrides === 'object') {
+        const sessionLabel = labelFromOverride(sessionOverrides[id])
+        if (sessionLabel !== '') return sessionLabel
+      }
       const key = normalizeWorkspaceKey(workspaceDirectory)
       const overrides = value?.workspaces
       if (key !== '' && overrides && typeof overrides === 'object') {
@@ -95,12 +114,8 @@ window.__ModuleLoader__.load({
             if (candidate.toLowerCase() === lowered) { found = overrides[candidate]; break }
           }
         }
-        if (found && typeof found === 'object') {
-          const label = String(found.label ?? '').trim()
-          if (label !== '') return label
-          const script = String(found.script ?? '').trim()
-          if (script !== '') return script.split(/[\\/]/).pop()
-        }
+        const workspaceLabel = labelFromOverride(found)
+        if (workspaceLabel !== '') return workspaceLabel
       }
       const global = typeof value?.label === 'string' && value.label.trim() !== ''
         ? value.label.trim()
@@ -726,7 +741,7 @@ window.__ModuleLoader__.load({
       // Normalize once: drop any legacy "运行" prefix so it never appears in
       // the visible text, tooltip, or accessible name. Full value (without the
       // prefix) is kept for title / aria-label; only visible text is truncated.
-      const label = stripRunPrefix(effectiveLabel(value, workspaceDirectory))
+      const label = stripRunPrefix(effectiveLabel(value, workspaceDirectory, sessionId))
       const fallbackPrompts = useMemo(() => normalizeDefaultPrompts(value.prompts), [value.prompts])
       const subscribePrompts = useCallback(
         listener => promptStorage.subscribe(listener),
@@ -1993,6 +2008,7 @@ window.__ModuleLoader__.load({
         resolveSessionPrompts,
         normalizeDefaultPrompts,
         promptStorageKey,
+        effectiveLabel,
         MAX_PROMPTS,
         PROMPTS_STORAGE_PREFIX,
       },

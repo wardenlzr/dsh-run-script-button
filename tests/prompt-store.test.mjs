@@ -184,6 +184,27 @@ test('storage failures do not overwrite the last valid Session list', () => {
   assert.equal(unavailable.write('', ['x']).ok, false)
 })
 
+test('the button label prefers the Session script, then workspace fallback, then global', () => {
+  const value = {
+    label: 'global.ps1',
+    workspaces: {
+      'C:/work': { script: 'C:/work/workspace.bat', label: 'workspace.bat' },
+    },
+    sessions: {
+      'session-a': { script: 'C:/a/only.bat', label: 'only-a.bat' },
+      'session-b': { script: 'C:/b/only.ps1', label: '' },
+    },
+  }
+  const label = (workspace, sessionId) => prompts.effectiveLabel(value, workspace, sessionId)
+
+  assert.equal(label('C:/work', 'session-a'), 'only-a.bat')
+  assert.equal(label('C:/work', 'session-b'), 'only.ps1')
+  assert.equal(label('C:/work', 'session-c'), 'workspace.bat')
+  assert.equal(label('C:/other', 'session-a'), 'only-a.bat')
+  assert.equal(label('C:/other', 'session-c'), 'global.ps1')
+  assert.equal(label('C:/work', undefined), 'workspace.bat')
+})
+
 test('apply injects the Session id, keeps prompt sending working, and observes cross-window storage updates', async () => {
   const isolated = loadClient()
   const registrations = []

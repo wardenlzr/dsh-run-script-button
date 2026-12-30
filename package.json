@@ -1,9 +1,9 @@
 {
   "name": "dsh-run-script-button",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Adds a one-click session-header button that runs a configured local .bat, .cmd, or .ps1 script on Windows, with live log tails, automatic five-log retention, fast right-click script selection, per-workspace scripts, and editable, reorderable reusable prompt shortcuts.",
   "scripts": {
-    "test": "node --test tests/prompt-store.test.mjs"
+    "test": "node --test tests/prompt-store.test.mjs tests/script-session.test.mjs"
   },
   "author": "wardenlzr",
   "license": "MIT",
@@ -52,7 +52,7 @@
     "README.md",
     "README.en.md",
     "LICENSE",
-    "tests/prompt-store.test.mjs"
+    "tests"
   ],
   "dsh": {
     "bundle": {
