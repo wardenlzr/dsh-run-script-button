@@ -1,5 +1,5 @@
 /**
- * Host half of `dsh-run-script-button`.
+ * Host half of `@local/run-script-button`.
  *
  * Registers one global slash command, `run-script`, which launches the local
  * .bat/.cmd/.ps1 configured in this row. The client half places a button in
@@ -22,7 +22,7 @@ import z from '@deepseek-ai/schemastery'
 /** Plugin instance name; also the settings namespace on the Client. */
 export const name = 'run-script-button'
 
-/** Built-in prompt shortcuts; the Client renders and edits exactly these five. */
+/** Built-in prompt shortcuts used until a Session saves its own list. */
 export const DEFAULT_PROMPTS = Object.freeze([
   '继续完成当前任务。',
   '运行测试并修复所有失败的测试。',
@@ -60,9 +60,9 @@ export const Config = z.object({
     label: z.string(),
   })).default({}).volatile(),
   /**
-   * Five reusable prompts shown below the header button. The Client edits the
-   * array through the shared settings form, so changes are persisted in the
-   * profile and apply to subsequent sessions without a restart.
+   * Default prompts inherited by a Session until it saves a Session-specific
+   * list. The Client keeps each Session's edited list in browser local storage,
+   * keyed by Session id, so edits no longer change this profile-level default.
    */
   prompts: z.array(z.string().min(1)).min(5).max(5).default([...DEFAULT_PROMPTS]).volatile(),
 })

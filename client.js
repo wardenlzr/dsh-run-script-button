@@ -1,16 +1,17 @@
 /**
- * Client half of `dsh-run-script-button`.
+ * Client half of `@local/run-script-button`.
  *
  * Adds one compact action immediately left of the Session header's More
  * actions button. Left-click runs the configured script; right-click opens
  * the native script picker and writes the chosen path back into the plugin
- * configuration. The chevron at its right opens five editable, persisted
- * prompt shortcuts; clicking a prompt submits it as a user message through
- * the same per-session Conversation service as the composer.
+ * configuration. The chevron at its right opens editable, persisted prompt
+ * shortcuts stored separately for each Session; clicking a prompt submits it
+ * as a user message through the same per-session Conversation service as the
+ * composer.
  */
 
 window.__ModuleLoader__.load({
-  id: 'dsh-run-script-button',
+  id: '@local/run-script-button',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -29,6 +30,8 @@ window.__ModuleLoader__.load({
       '总结当前进度并给出下一步建议。',
     ])
     const PROMPT_COUNT = DEFAULT_PROMPTS.length
+    const MAX_PROMPTS = 20
+    const PROMPTS_STORAGE_PREFIX = 'dsh-run-script-button:prompts:v1:'
     /**
      * Button text budget: one CJK / fullwidth glyph costs 2 units, one ASCII
      * glyph costs 1, so the budget of 10 means at most 5 Han characters or
@@ -168,6 +171,24 @@ window.__ModuleLoader__.load({
       }))
     }
 
+    function deleteIcon() {
+      return h('svg', {
+        width: 13,
+        height: 13,
+        viewBox: '0 0 16 16',
+        'aria-hidden': true,
+        style: { flex: 'none', display: 'block' },
+      },
+      h('path', {
+        d: 'M3.5 4.5h9M6.5 4.5V3.2h3v1.3M5 4.5l.45 8h5.1l.45-8M6.8 6.7v3.8M9.2 6.7v3.8',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.2,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+      }))
+    }
+
     function dragHandleIcon() {
       return h('svg', {
         width: 12,
@@ -184,12 +205,133 @@ window.__ModuleLoader__.load({
       h('circle', { cx: 8.5, cy: 12, r: 1.15, fill: 'currentColor' }))
     }
 
-    /** Keep the menu at five rows even if an older/hand-edited config is short. */
-    function normalizePrompts(raw) {
+    /** Keep the inherited/fallback list at five rows if an older config is short. */
+    function normalizeDefaultPrompts(raw) {
       const source = Array.isArray(raw) ? raw : []
       return Array.from({ length: PROMPT_COUNT }, (_, index) => (
         typeof source[index] === 'string' ? source[index] : DEFAULT_PROMPTS[index]
       ))
+    }
+
+    /**
+     * Parse one Session's stored prompt list.
+     * @param {string | null} raw - serialized list read from localStorage.
+     * @returns {string[] | undefined} a valid list, including the empty list; undefined when absent/corrupt.
+     */
+    function parseStoredPrompts(raw) {
+      if (typeof raw !== 'string') return undefined
+      let value
+      try {
+        value = JSON.parse(raw)
+      } catch {
+        return undefined
+      }
+      if (!Array.isArray(value) || value.length > MAX_PROMPTS) return undefined
+      if (!value.every(item => typeof item === 'string' && item.trim() !== '')) return undefined
+      return value.map(item => item.trim())
+    }
+
+    /** Prefer this Session's list; fall back to the profile's default prompts until it customizes one. */
+    function resolveSessionPrompts(raw, fallback) {
+      return parseStoredPrompts(raw) ?? fallback
+    }
+
+    function addPrompt(prompts, value) {
+      if (!Array.isArray(prompts) || prompts.length >= MAX_PROMPTS) return null
+      const text = String(value ?? '').trim()
+      if (text === '') return null
+      return [...prompts, text]
+    }
+
+    function replacePrompt(prompts, index, value) {
+      if (!Array.isArray(prompts) || !Number.isInteger(index) || index < 0 || index >= prompts.length) return null
+      const text = String(value ?? '').trim()
+      if (text === '') return null
+      const next = prompts.slice()
+      next[index] = text
+      return next
+    }
+
+    function deletePrompt(prompts, index) {
+      if (!Array.isArray(prompts) || !Number.isInteger(index) || index < 0 || index >= prompts.length) return null
+      return prompts.filter((_, candidate) => candidate !== index)
+    }
+
+    function movePrompt(prompts, fromIndex, toIndex) {
+      if (!Array.isArray(prompts)
+        || !Number.isInteger(fromIndex) || !Number.isInteger(toIndex)
+        || fromIndex < 0 || toIndex < 0 || fromIndex >= prompts.length || toIndex >= prompts.length) return null
+      const next = prompts.slice()
+      const [moved] = next.splice(fromIndex, 1)
+      next.splice(toIndex, 0, moved)
+      return next
+    }
+
+    function promptStorageKey(sessionId) {
+      const id = sessionId === undefined || sessionId === null ? '' : String(sessionId)
+      return id === '' ? null : `${PROMPTS_STORAGE_PREFIX}${id}`
+    }
+
+    /**
+     * Per-Session prompt persistence over a Web Storage-compatible object.
+     * Every Session owns its own key, so writes in one Session cannot alter
+     * another Session's list. Listeners are notified for same-tab writes and
+     * by the apply() storage listener for writes from other windows.
+     * @param {() => Storage | undefined} resolveStorage - returns localStorage or undefined when unavailable.
+     */
+    function createPromptStorage(resolveStorage = () => window.localStorage) {
+      const listeners = new Set()
+      const storage = () => {
+        try {
+          return resolveStorage()
+        } catch {
+          return undefined
+        }
+      }
+
+      function getRaw(sessionId) {
+        const key = promptStorageKey(sessionId)
+        if (key === null) return null
+        const target = storage()
+        if (target === undefined || target === null) return null
+        try {
+          return target.getItem(key)
+        } catch {
+          return null
+        }
+      }
+
+      function write(sessionId, prompts) {
+        const key = promptStorageKey(sessionId)
+        if (key === null) return { ok: false, error: '当前会话不可用，无法保存提示词。' }
+        if (!Array.isArray(prompts) || prompts.length > MAX_PROMPTS) {
+          return { ok: false, error: `最多保存 ${MAX_PROMPTS} 条提示词。` }
+        }
+        const normalized = prompts.map(item => typeof item === 'string' ? item.trim() : '')
+        if (normalized.some(item => item === '')) return { ok: false, error: '提示词不能为空。' }
+        const target = storage()
+        if (target === undefined || target === null) {
+          return { ok: false, error: '当前环境不支持本地存储，无法保存提示词。' }
+        }
+        try {
+          target.setItem(key, JSON.stringify(normalized))
+        } catch (error) {
+          return { ok: false, error: `无法保存到当前会话的本地存储：${String(error?.message ?? error)}` }
+        }
+        for (const listener of listeners) listener()
+        return { ok: true }
+      }
+
+      function subscribe(listener) {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      }
+
+      function notify() {
+        for (const listener of listeners) listener()
+      }
+
+      return { keyOf: promptStorageKey, getRaw, write, subscribe, notify }
     }
 
     /** Keep transport codes in the console while showing a concise, actionable send error. */
@@ -531,6 +673,8 @@ window.__ModuleLoader__.load({
      */
     function RunScriptButton({
       form,
+      sessionId,
+      promptStorage,
       runScript,
       chooseScript,
       sendPrompt,
@@ -543,7 +687,7 @@ window.__ModuleLoader__.load({
       const [liveMessage, setLiveMessage] = useState('')
       const [menuOpen, setMenuOpen] = useState(false)
       const [menuPosition, setMenuPosition] = useState(null)
-      const [editingIndex, setEditingIndex] = useState(null)
+      const [editing, setEditing] = useState(null)
       const [editText, setEditText] = useState('')
       const [editError, setEditError] = useState('')
       const [savingEdit, setSavingEdit] = useState(false)
@@ -552,7 +696,7 @@ window.__ModuleLoader__.load({
       const [dragState, setDragState] = useState(null)
       const [panelMessage, setPanelMessage] = useState(null)
       const promptActionBusy = savingEdit || sendingPrompt !== null || savingOrder
-      const promptInteractionLocked = promptActionBusy || editingIndex !== null
+      const promptInteractionLocked = promptActionBusy || editing !== null
       const inFlight = useRef(false)
       const rootRef = useRef(null)
       const arrowRef = useRef(null)
@@ -583,7 +727,20 @@ window.__ModuleLoader__.load({
       // the visible text, tooltip, or accessible name. Full value (without the
       // prefix) is kept for title / aria-label; only visible text is truncated.
       const label = stripRunPrefix(effectiveLabel(value, workspaceDirectory))
-      const prompts = useMemo(() => normalizePrompts(value.prompts), [value.prompts])
+      const fallbackPrompts = useMemo(() => normalizeDefaultPrompts(value.prompts), [value.prompts])
+      const subscribePrompts = useCallback(
+        listener => promptStorage.subscribe(listener),
+        [promptStorage],
+      )
+      const getStoredPrompts = useCallback(
+        () => promptStorage.getRaw(sessionId),
+        [promptStorage, sessionId],
+      )
+      const storedPrompts = useSyncExternalStore(subscribePrompts, getStoredPrompts)
+      const prompts = useMemo(
+        () => resolveSessionPrompts(storedPrompts, fallbackPrompts),
+        [storedPrompts, fallbackPrompts],
+      )
       const menuVisible = menuOpen && menuPosition !== null
       const hoverOn = useCallback((key) => () => { setHoveredControl(key) }, [])
       const hoverOff = useCallback((key) => () => {
@@ -602,11 +759,20 @@ window.__ModuleLoader__.load({
         setMenuPosition(null)
         dragRef.current = null
         setDragState(null)
-        setEditingIndex(null)
+        setEditing(null)
         setEditText('')
         setEditError('')
         setPanelMessage(null)
       }, [])
+
+      // A Session switch always shows that Session's prompt list. Any edit
+      // that was still open belongs to the old Session and must not leak into
+      // the newly selected Session.
+      useEffect(() => {
+        closeMenu(false)
+        setSendingPrompt(null)
+        setFailure(null)
+      }, [closeMenu, sessionId])
 
       // Run the configured script on left-click.
       const onClick = useCallback(async () => {
@@ -684,28 +850,48 @@ window.__ModuleLoader__.load({
       }, [closeMenu, menuOpen])
 
       const cancelEdit = useCallback(() => {
-        const index = editingIndex
-        setEditingIndex(null)
+        const target = editing
+        setEditing(null)
         setEditText('')
         setEditError('')
-        if (index !== null) {
+        if (target !== null) {
           requestAnimationFrame(() => {
-            panelRef.current?.querySelector(`[data-prompt-edit="${index}"]`)?.focus()
+            if (target.mode === 'add') {
+              panelRef.current?.querySelector('[data-prompt-add]')?.focus()
+            } else {
+              panelRef.current?.querySelector(`[data-prompt-edit="${target.index}"]`)?.focus()
+            }
           })
         }
-      }, [editingIndex])
+      }, [editing])
 
       const beginEdit = useCallback((index) => {
         if (promptInteractionLocked) return
-        setEditingIndex(index)
-        setEditText(prompts[index] ?? '')
+        const original = prompts[index]
+        if (typeof original !== 'string') return
+        setEditing({ mode: 'edit', index, original })
+        setEditText(original)
         setEditError('')
         setPanelMessage(null)
       }, [promptInteractionLocked, prompts])
 
+      const beginAdd = useCallback(() => {
+        if (promptInteractionLocked) return
+        if (prompts.length >= MAX_PROMPTS) {
+          const message = `当前会话最多保存 ${MAX_PROMPTS} 条提示词。`
+          setPanelMessage({ tone: 'error', text: message })
+          setLiveMessage(message)
+          return
+        }
+        setEditing({ mode: 'add' })
+        setEditText('')
+        setEditError('')
+        setPanelMessage(null)
+      }, [promptInteractionLocked, prompts.length])
+
       const saveEdit = useCallback(async () => {
-        if (editingIndex === null || savingEdit) return
-        const index = editingIndex
+        if (editing === null || savingEdit) return
+        const target = editing
         const trimmed = editText.trim()
         if (trimmed === '') {
           setEditError('')
@@ -713,42 +899,72 @@ window.__ModuleLoader__.load({
           editRef.current?.focus()
           return
         }
-        if (trimmed === prompts[index]) {
-          setEditingIndex(null)
-          setEditText('')
-          setEditError('')
-          setPanelMessage({ tone: 'success', text: `第 ${index + 1} 条未修改。` })
-          setLiveMessage(`第 ${index + 1} 条提示词未修改`)
-          requestAnimationFrame(() => {
-            panelRef.current?.querySelector(`[data-prompt-edit="${index}"]`)?.focus()
-          })
-          return
+        let nextPrompts
+        if (target.mode === 'add') {
+          nextPrompts = addPrompt(prompts, trimmed)
+          if (nextPrompts === null) {
+            const message = prompts.length >= MAX_PROMPTS
+              ? `当前会话最多保存 ${MAX_PROMPTS} 条提示词。`
+              : '提示词不能为空。'
+            setEditError(message)
+            setLiveMessage(message)
+            return
+          }
+        } else {
+          if (typeof prompts[target.index] !== 'string') {
+            setEditError('这条提示词已不存在，请取消后重新选择。')
+            return
+          }
+          if (prompts[target.index] !== target.original) {
+            setEditError('这条提示词已在其他窗口中修改，请取消后重新编辑。')
+            return
+          }
+          if (trimmed === prompts[target.index]) {
+            setEditing(null)
+            setEditText('')
+            setEditError('')
+            setPanelMessage({ tone: 'success', text: `第 ${target.index + 1} 条未修改。` })
+            setLiveMessage(`第 ${target.index + 1} 条提示词未修改`)
+            requestAnimationFrame(() => {
+              panelRef.current?.querySelector(`[data-prompt-edit="${target.index}"]`)?.focus()
+            })
+            return
+          }
+          nextPrompts = replacePrompt(prompts, target.index, trimmed)
+          if (nextPrompts === null) {
+            setEditError('提示词不能为空。')
+            return
+          }
         }
-        if (snapshot.writable === false) {
-          setEditError('当前配置为只读，无法保存修改。')
-          return
-        }
-        const nextPrompts = prompts.slice()
-        nextPrompts[index] = trimmed
         setSavingEdit(true)
         setEditError('')
         setPanelMessage(null)
         let restoreEditorFocus = false
         try {
-          const saved = await form.set('prompts', nextPrompts)
-          if (!saved) {
-            setEditError('保存失败，请稍后重试。')
-            setLiveMessage('提示词保存失败，请稍后重试。')
+          const result = promptStorage.write(sessionId, nextPrompts)
+          if (!result.ok) {
+            setEditError(`保存失败：${result.error}`)
+            setLiveMessage(`提示词保存失败：${result.error}`)
             restoreEditorFocus = true
             return
           }
-          setEditingIndex(null)
+          const newIndex = target.mode === 'add' ? nextPrompts.length - 1 : target.index
+          setEditing(null)
           setEditText('')
           setEditError('')
-          setPanelMessage({ tone: 'success', text: `第 ${index + 1} 条提示词已保存。` })
-          setLiveMessage(`第 ${index + 1} 条提示词已保存`)
+          setPanelMessage({
+            tone: 'success',
+            text: target.mode === 'add'
+              ? `第 ${newIndex + 1} 条提示词已添加。`
+              : `第 ${newIndex + 1} 条提示词已保存。`,
+          })
+          setLiveMessage(
+            target.mode === 'add'
+              ? `第 ${newIndex + 1} 条提示词已添加，仅当前会话生效`
+              : `第 ${newIndex + 1} 条提示词已保存，仅当前会话生效`,
+          )
           requestAnimationFrame(() => {
-            panelRef.current?.querySelector(`[data-prompt-edit="${index}"]`)?.focus()
+            panelRef.current?.querySelector(`[data-prompt-edit="${newIndex}"]`)?.focus()
           })
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
@@ -762,7 +978,7 @@ window.__ModuleLoader__.load({
             requestAnimationFrame(() => editRef.current?.focus())
           }
         }
-      }, [editText, editingIndex, form, prompts, savingEdit, snapshot.writable])
+      }, [editText, editing, promptStorage, prompts, savingEdit, sessionId])
 
       const sendPromptAt = useCallback(async (index) => {
         if (promptInteractionLocked) return
@@ -795,29 +1011,23 @@ window.__ModuleLoader__.load({
       const persistPromptOrder = useCallback(async (fromIndex, toIndex) => {
         if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0
           || fromIndex >= prompts.length || toIndex >= prompts.length) return
-        if (snapshot.writable === false) {
-          setPanelMessage({ tone: 'error', text: '当前配置为只读，无法保存排序。' })
-          setLiveMessage('当前配置为只读，无法保存提示词顺序')
-          return
-        }
-        const nextPrompts = prompts.slice()
-        const [moved] = nextPrompts.splice(fromIndex, 1)
-        nextPrompts.splice(toIndex, 0, moved)
+        const nextPrompts = movePrompt(prompts, fromIndex, toIndex)
+        if (nextPrompts === null) return
         setSavingOrder(true)
         setPanelMessage(null)
         setLiveMessage(`正在保存提示词顺序：第 ${fromIndex + 1} 条移到第 ${toIndex + 1} 条`)
         try {
-          const saved = await form.set('prompts', nextPrompts)
-          if (!saved) {
-            setPanelMessage({ tone: 'error', text: '顺序保存失败，请稍后重试。' })
-            setLiveMessage('提示词顺序保存失败，请稍后重试。')
+          const result = promptStorage.write(sessionId, nextPrompts)
+          if (!result.ok) {
+            setPanelMessage({ tone: 'error', text: `顺序保存失败：${result.error}` })
+            setLiveMessage(`提示词顺序保存失败：${result.error}`)
             return
           }
           setPanelMessage({
             tone: 'success',
             text: `第 ${fromIndex + 1} 条已移到第 ${toIndex + 1} 条，顺序已保存。`,
           })
-          setLiveMessage(`提示词顺序已保存，第 ${fromIndex + 1} 条已移到第 ${toIndex + 1} 条`)
+          setLiveMessage(`提示词顺序已保存（仅当前会话），第 ${fromIndex + 1} 条已移到第 ${toIndex + 1} 条`)
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           setPanelMessage({ tone: 'error', text: `顺序保存失败：${message}` })
@@ -826,7 +1036,29 @@ window.__ModuleLoader__.load({
         } finally {
           setSavingOrder(false)
         }
-      }, [form, prompts, snapshot.writable])
+      }, [promptStorage, prompts, savingOrder, sessionId])
+
+      const deletePromptAt = useCallback((index) => {
+        if (promptInteractionLocked) return
+        const nextPrompts = deletePrompt(prompts, index)
+        if (nextPrompts === null) return
+        const result = promptStorage.write(sessionId, nextPrompts)
+        if (!result.ok) {
+          setPanelMessage({ tone: 'error', text: `删除失败：${result.error}` })
+          setLiveMessage(`提示词删除失败：${result.error}`)
+          return
+        }
+        setPanelMessage({ tone: 'success', text: `第 ${index + 1} 条提示词已删除。` })
+        setLiveMessage(`第 ${index + 1} 条提示词已删除，仅当前会话生效`)
+        requestAnimationFrame(() => {
+          const selector = nextPrompts.length === 0
+            ? '[data-prompt-add]'
+            : index < nextPrompts.length
+              ? `[data-prompt-edit="${index}"]`
+              : `[data-prompt-edit="${nextPrompts.length - 1}"]`
+          panelRef.current?.querySelector(selector)?.focus()
+        })
+      }, [promptInteractionLocked, promptStorage, prompts, sessionId])
 
       const findInsertionIndex = useCallback((clientY) => {
         const list = listRef.current
@@ -958,7 +1190,7 @@ window.__ModuleLoader__.load({
       }, [menuVisible])
 
       useEffect(() => {
-        if (editingIndex === null) return undefined
+        if (editing === null) return undefined
         const frame = requestAnimationFrame(() => {
           const editor = editRef.current
           if (editor === null) return
@@ -970,7 +1202,7 @@ window.__ModuleLoader__.load({
           }
         })
         return () => cancelAnimationFrame(frame)
-      }, [editingIndex])
+      }, [editing])
 
       // Dismissal works from the portal as well as the trigger. Escape cancels
       // an edit first, then closes the popover and returns focus to its arrow.
@@ -992,7 +1224,7 @@ window.__ModuleLoader__.load({
             cancelPromptDrag()
             return
           }
-          if (editingIndex !== null) {
+          if (editing !== null) {
             cancelEdit()
             return
           }
@@ -1014,7 +1246,7 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', onKeyDown, true)
           document.removeEventListener('focusin', onFocusIn)
         }
-      }, [cancelEdit, cancelPromptDrag, closeMenu, editingIndex, menuOpen])
+      }, [cancelEdit, cancelPromptDrag, closeMenu, editing, menuOpen])
 
       // The component hides itself while the configured switch is off, and
       // waits for the first settings snapshot so the label does not flash.
@@ -1181,95 +1413,101 @@ window.__ModuleLoader__.load({
         },
       }, promptChevron()))
 
-      const promptItems = prompts.map((prompt, index) => {
-        if (editingIndex === index) {
-          const editEmpty = editText.trim() === ''
-          const editHelperId = `${menuId}-prompt-help-${index}`
-          return h('div', {
-            key: index,
-            role: 'listitem',
-            'data-prompt-editor': String(index),
-            style: {
-              boxSizing: 'border-box',
-              padding: '9px 10px 8px',
-              border: '0.5px solid var(--dsw-alias-border-l2)',
-              borderRadius: 'var(--dsw-radius-md)',
-              backgroundColor: 'var(--dsw-alias-bg-layer-1)',
-            },
+      const renderPromptEditor = (editor, index) => {
+        const isNew = editor.mode === 'add'
+        const editEmpty = editText.trim() === ''
+        const editHelperId = `${menuId}-prompt-help-${isNew ? 'new' : index}`
+        const editorLabel = isNew ? '新增提示词' : `编辑第 ${index + 1} 条提示词`
+        return h('div', {
+          key: isNew ? 'new' : index,
+          role: 'listitem',
+          'data-prompt-editor': isNew ? 'new' : String(index),
+          style: {
+            boxSizing: 'border-box',
+            padding: '9px 10px 8px',
+            border: '0.5px solid var(--dsw-alias-border-l2)',
+            borderRadius: 'var(--dsw-radius-md)',
+            backgroundColor: 'var(--dsw-alias-bg-layer-1)',
           },
-          h('span', {
-            style: {
-              display: 'block',
-              fontSize: '12px',
-              lineHeight: '18px',
-              color: 'var(--dsw-alias-label-tertiary)',
-            },
-          }, `编辑第 ${index + 1} 条提示词`),
-          h(PromptTextEditor, {
-            initialValue: editText,
-            label: `编辑第 ${index + 1} 条提示词`,
-            describedBy: editHelperId,
-            disabled: savingEdit,
-            invalid: editEmpty,
-            textareaRef: editRef,
-            onInput: (value) => {
-              setEditText(value)
-              setEditError('')
-            },
-            onSave: () => { void saveEdit() },
-          }),
-          editError === ''
-            ? null
-            : h('div', {
-                style: {
-                  marginTop: '4px',
-                  color: 'var(--dsw-alias-state-error-primary)',
-                  fontSize: '12px',
-                  lineHeight: '18px',
-                },
-              }, editError),
-          h('div', {
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '8px',
-              marginTop: '6px',
-            },
+        },
+        h('span', {
+          style: {
+            display: 'block',
+            fontSize: '12px',
+            lineHeight: '18px',
+            color: 'var(--dsw-alias-label-tertiary)',
           },
-          h('span', {
-            id: editHelperId,
-            style: {
-              fontSize: '12px',
-              lineHeight: '18px',
-              color: editEmpty
-                ? 'var(--dsw-alias-state-error-primary)'
-                : 'var(--dsw-alias-label-tertiary)',
-            },
-          }, editEmpty ? '提示词不能为空。' : 'Ctrl+Enter 保存'),
-          h('div', { style: { display: 'flex', gap: '6px' } },
-            h('button', {
-              type: 'button',
-              onClick: cancelEdit,
-              onMouseEnter: savingEdit ? undefined : hoverOn('cancel'),
-              onMouseLeave: hoverOff('cancel'),
-              disabled: savingEdit,
+        }, editorLabel),
+        h(PromptTextEditor, {
+          initialValue: editText,
+          label: editorLabel,
+          describedBy: editHelperId,
+          disabled: savingEdit,
+          invalid: editEmpty,
+          textareaRef: editRef,
+          onInput: (value) => {
+            setEditText(value)
+            setEditError('')
+          },
+          onSave: () => { void saveEdit() },
+        }),
+        editError === ''
+          ? null
+          : h('div', {
               style: {
-                ...smallSecondaryButtonStyle(savingEdit),
-                backgroundColor: hoveredControl === 'cancel' && !savingEdit
-                  ? 'var(--dsw-alias-interactive-bg-hover)'
-                  : 'transparent',
+                marginTop: '4px',
+                color: 'var(--dsw-alias-state-error-primary)',
+                fontSize: '12px',
+                lineHeight: '18px',
               },
-            }, '取消'),
-            h('button', {
-              type: 'button',
-              onClick: () => { void saveEdit() },
-              onMouseEnter: hoverOn('save'),
-              onMouseLeave: hoverOff('save'),
-              disabled: savingEdit,
-              'aria-busy': savingEdit ? 'true' : undefined,
-              style: smallPrimaryButtonStyle(savingEdit, hoveredControl === 'save'),
-            }, savingEdit ? '保存中…' : '保存'))))
+            }, editError),
+        h('div', {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            marginTop: '6px',
+          },
+        },
+        h('span', {
+          id: editHelperId,
+          style: {
+            fontSize: '12px',
+            lineHeight: '18px',
+            color: editEmpty
+              ? 'var(--dsw-alias-state-error-primary)'
+              : 'var(--dsw-alias-label-tertiary)',
+          },
+        }, editEmpty ? '提示词不能为空。' : 'Ctrl+Enter 保存'),
+        h('div', { style: { display: 'flex', gap: '6px' } },
+          h('button', {
+            type: 'button',
+            onClick: cancelEdit,
+            onMouseEnter: savingEdit ? undefined : hoverOn('cancel'),
+            onMouseLeave: hoverOff('cancel'),
+            disabled: savingEdit,
+            style: {
+              ...smallSecondaryButtonStyle(savingEdit),
+              backgroundColor: hoveredControl === 'cancel' && !savingEdit
+                ? 'var(--dsw-alias-interactive-bg-hover)'
+                : 'transparent',
+            },
+          }, '取消'),
+          h('button', {
+            type: 'button',
+            onClick: () => { void saveEdit() },
+            onMouseEnter: hoverOn('save'),
+            onMouseLeave: hoverOff('save'),
+            disabled: savingEdit,
+            'aria-busy': savingEdit ? 'true' : undefined,
+            style: smallPrimaryButtonStyle(savingEdit, hoveredControl === 'save'),
+          }, savingEdit ? '保存中…' : '保存'))))
+      }
+
+      const promptItems = prompts.map((prompt, index) => {
+        if (editing !== null && editing.mode === 'edit' && editing.index === index) {
+          return renderPromptEditor(editing, index)
         }
 
         const empty = prompt.trim() === ''
@@ -1277,7 +1515,7 @@ window.__ModuleLoader__.load({
         const sendDisabled = rowInteractionLocked || empty
         const sendTitle = empty
           ? '提示词为空，请先编辑'
-          : editingIndex !== null
+          : editing !== null
             ? '请先保存或取消当前编辑'
             : savingOrder
               ? '正在保存顺序，请稍候'
@@ -1285,6 +1523,9 @@ window.__ModuleLoader__.load({
                 ? '正在发送提示词'
                 : `发送：${prompt}`
         const editTitle = rowInteractionLocked ? '请先完成当前操作' : `编辑第 ${index + 1} 条提示词`
+        const deleteTitle = rowInteractionLocked
+          ? '请先完成当前操作'
+          : `删除第 ${index + 1} 条提示词（仅当前会话）`
         let dropEdge = null
         if (dragState !== null) {
           const target = dragState.insertion > dragState.fromIndex
@@ -1438,9 +1679,47 @@ window.__ModuleLoader__.load({
             opacity: rowInteractionLocked ? 0.45 : 1,
             appearance: 'none',
           },
-        }, editIcon(), h('span', null, '编辑')))
+        }, editIcon(), h('span', null, '编辑')),
+        h('button', {
+          type: 'button',
+          'data-prompt-delete': String(index),
+          title: deleteTitle,
+          'aria-label': `删除第 ${index + 1} 条提示词`,
+          disabled: rowInteractionLocked,
+          onClick: (event) => {
+            event.stopPropagation()
+            deletePromptAt(index)
+          },
+          onMouseEnter: hoverOn(`delete-${index}`),
+          onMouseLeave: hoverOff(`delete-${index}`),
+          style: {
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flex: 'none',
+            alignSelf: 'stretch',
+            margin: 0,
+            padding: '0 7px',
+            border: 0,
+            borderRadius: 'var(--dsw-radius-sm)',
+            backgroundColor: hoveredControl === `delete-${index}` && !rowInteractionLocked
+              ? 'var(--dsw-alias-interactive-bg-hover)'
+              : 'transparent',
+            color: hoveredControl === `delete-${index}` && !rowInteractionLocked
+              ? 'var(--dsw-alias-state-error-primary)'
+              : 'var(--dsw-alias-label-tertiary)',
+            cursor: rowInteractionLocked ? 'default' : 'pointer',
+            opacity: rowInteractionLocked ? 0.45 : 1,
+            appearance: 'none',
+          },
+        }, deleteIcon()))
       })
 
+      if (editing !== null && editing.mode === 'add') {
+        promptItems.push(renderPromptEditor(editing, prompts.length))
+      }
+
+      const addDisabled = promptInteractionLocked || dragState !== null || prompts.length >= MAX_PROMPTS
       const panel = menuVisible
         ? h('div', {
             ref: panelRef,
@@ -1509,7 +1788,25 @@ window.__ModuleLoader__.load({
                 lineHeight: '16px',
                 fontWeight: 400,
               },
-            }, `${PROMPT_COUNT} 条`)),
+            }, `${prompts.length} 条`),
+            h('button', {
+              type: 'button',
+              'data-prompt-add': '',
+              title: prompts.length >= MAX_PROMPTS
+                ? `最多保存 ${MAX_PROMPTS} 条提示词`
+                : '新增一条提示词（仅当前会话）',
+              disabled: addDisabled,
+              onClick: beginAdd,
+              onMouseEnter: addDisabled ? undefined : hoverOn('add'),
+              onMouseLeave: hoverOff('add'),
+              style: {
+                ...smallSecondaryButtonStyle(addDisabled),
+                marginLeft: 'auto',
+                backgroundColor: hoveredControl === 'add' && !addDisabled
+                  ? 'var(--dsw-alias-interactive-bg-hover)'
+                  : 'transparent',
+              },
+            }, '添加')),
           h('p', {
             style: {
               margin: '4px 0 0',
@@ -1517,7 +1814,7 @@ window.__ModuleLoader__.load({
               fontSize: '12px',
               lineHeight: '18px',
             },
-          }, '拖动左侧手柄可排序；点击提示词发送，点「编辑」修改并保存。')),
+          }, '拖动左侧手柄可排序；点击提示词发送。提示词按会话独立保存。')),
           h('div', {
             ref: listRef,
             role: 'list',
@@ -1530,7 +1827,18 @@ window.__ModuleLoader__.load({
               padding: '6px 8px 8px',
               overflowY: 'auto',
             },
-          }, promptItems),
+          }, promptItems.length === 0
+            ? h('div', {
+                role: 'listitem',
+                style: {
+                  padding: '18px 12px',
+                  color: 'var(--dsw-alias-label-tertiary)',
+                  fontSize: '12px',
+                  lineHeight: '18px',
+                  textAlign: 'center',
+                },
+              }, '当前会话还没有提示词。点击右上角「添加」创建第一条。')
+            : promptItems),
           h('div', {
             style: {
               display: 'flex',
@@ -1592,8 +1900,8 @@ window.__ModuleLoader__.load({
                     fontSize: '12px',
                     lineHeight: '18px',
                   },
-                    }, editingIndex === null
-                      ? '所有会话共用；修改会保存到配置。'
+                    }, editing === null
+                      ? '仅保存在当前会话；其他会话不受影响。'
                       : '请先保存或取消当前编辑。'),
           h('button', {
             type: 'button',
@@ -1631,6 +1939,16 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'sessions', 'remote', 'remote.commands', 'configForms'],
       apply(ctx) {
         const form = ctx.configForms.get(SETTINGS_NAMESPACE)
+        const promptStorage = createPromptStorage()
+        ctx.effect(() => {
+          const onStorage = (event) => {
+            if (event.key === null || event.key.startsWith(PROMPTS_STORAGE_PREFIX)) {
+              promptStorage.notify()
+            }
+          }
+          window.addEventListener('storage', onStorage)
+          return () => window.removeEventListener('storage', onStorage)
+        })
         // Send through the same per-session Conversation service as the
         // composer, so local submission echoes, queueing, and promptError
         // behave exactly like a manually submitted message.
@@ -1650,6 +1968,8 @@ window.__ModuleLoader__.load({
           order: 100,
           inject: sessionId => ({
             form,
+            sessionId,
+            promptStorage,
             runScript: () => ctx.remote.commands.execute(sessionId, RUN_COMMAND, []),
             chooseScript: () => ctx.remote.commands.execute(sessionId, CHOOSE_COMMAND, []),
             sendPrompt: text => sendPrompt(sessionId, text),
@@ -1662,6 +1982,19 @@ window.__ModuleLoader__.load({
           name: 'conversation.chat.commandview',
           key: 'run-script',
         }, RunScriptCommandRow))
+      },
+      __test: {
+        createPromptStorage,
+        addPrompt,
+        replacePrompt,
+        deletePrompt,
+        movePrompt,
+        parseStoredPrompts,
+        resolveSessionPrompts,
+        normalizeDefaultPrompts,
+        promptStorageKey,
+        MAX_PROMPTS,
+        PROMPTS_STORAGE_PREFIX,
       },
     }
   },
