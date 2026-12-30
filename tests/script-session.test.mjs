@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  Config,
   effectiveForSession,
   readSessionOverride,
   withSessionScript,
@@ -100,4 +101,27 @@ test('saving one Session only changes that Session entry', () => {
 test('saving a Session script rejects a missing Session or an empty selection', () => {
   assert.throws(() => withSessionScript(config, '', 'C:/c/new.ps1'), /无法确定当前会话/)
   assert.throws(() => withSessionScript(config, 'session-c', '  '), /未选择脚本文件/)
+})
+
+test('the Host Config exposes an empty default sessions table', () => {
+  const value = Config({})
+  assert.equal(typeof value.sessions.get, 'function')
+  assert.deepEqual(value.sessions.get(), {})
+})
+
+test('Session resolution and saving work with volatile config getters', () => {
+  const volatileConfig = {
+    workspaces: { get: () => config.workspaces },
+    sessions: { get: () => config.sessions },
+  }
+  assert.deepEqual(
+    effectiveForSession(volatileConfig, 'session-a', 'C:/work', globalSettings),
+    { script: 'C:/a/a-only.bat', label: 'a-only.bat' },
+  )
+  const next = withSessionScript(volatileConfig, 'session-c', 'C:/c/new-script.ps1')
+  assert.deepEqual(next.sessions['session-a'], config.sessions['session-a'])
+  assert.deepEqual(next.sessions['session-c'], {
+    script: 'C:/c/new-script.ps1',
+    label: 'new-script.ps1',
+  })
 })
