@@ -6,7 +6,9 @@
 
 ## 兼容性
 
-本版本已在 DSH `0.4.0-rc.1` 上验证。插件未设置 DSH 版本上限；DSH 后续若引入破坏性变更，可能需要更新插件。
+本版本已在 DSH `0.4.0-rc.2` 上验证（同时兼容 `0.4.0-rc.1` 起使用该客户端模块格式的版本）。插件未设置 DSH 版本上限；DSH 后续若引入破坏性变更，可能需要更新插件。
+
+> 自 1.3.1 起：客户端模块按包名 `dsh-run-script-button` 注册（DSH 的 client-modules 按启动图条目 id 查找工厂函数）；同时移除了 `remote.commands` 这一独立的客户端服务依赖——它只是 `remote` 服务面下的端点集合，不是 Cordis 服务键，写进 `inject` 会导致客户端插件无法启动、按钮不显示。
 
 ## 使用
 
@@ -65,7 +67,7 @@ sessions:
 
 ```yaml
 - id: run-script-button
-  name: '@local/run-script-button'
+  name: dsh-run-script-button
   config:
     label: emulator.bat
     script: D:\My\emulator.bat

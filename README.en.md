@@ -6,7 +6,9 @@ Adds a fixed button to the left of the session header's More actions button. Cli
 
 ## Compatibility
 
-This release was verified on DSH `0.4.0-rc.1`. The plugin does not declare a DSH version ceiling; future DSH releases with breaking changes may require a plugin update.
+This release was verified on DSH `0.4.0-rc.2` (and remains compatible with client-module builds based on `0.4.0-rc.1`). The plugin does not declare a DSH version ceiling; future DSH releases with breaking changes may require a plugin update.
+
+> Since 1.3.1: the client module registers under the package id `dsh-run-script-button` (DSH's client-modules looks up the factory by the boot-graph row id), and the client no longer injects `remote.commands` as a standalone service. It is an endpoint collection on the `remote` service name, not a Cordis service key; listing it in `inject` prevents the client plugin from starting, so the header button never appears.
 
 ## Usage
 
@@ -65,7 +67,7 @@ The effective defaults live in this bundle's `cordis.patch.yml` (`id: run-script
 
 ```yaml
 - id: run-script-button
-  name: '@local/run-script-button'
+  name: dsh-run-script-button
   config:
     label: emulator.bat
     script: D:\My\emulator.bat

@@ -1,5 +1,5 @@
 /**
- * Host half of `@local/run-script-button`.
+ * Host half of `dsh-run-script-button`.
  *
  * Registers one global slash command, `run-script`, which launches the local
  * .bat/.cmd/.ps1 configured in this row. The client half places a button in

@@ -1,5 +1,5 @@
 /**
- * Client half of `@local/run-script-button`.
+ * Client half of `dsh-run-script-button`.
  *
  * Adds one compact action immediately left of the Session header's More
  * actions button. Left-click runs the configured script; right-click opens
@@ -11,7 +11,9 @@
  */
 
 window.__ModuleLoader__.load({
-  id: '@local/run-script-button',
+  // Must match the package name: the client module loader looks up the
+  // factory by the boot-graph row id (the package id), not a legacy alias.
+  id: 'dsh-run-script-button',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -1951,7 +1953,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sessions', 'remote', 'remote.commands', 'configForms'],
+      inject: ['slots', 'sessions', 'remote', 'configForms'],
       apply(ctx) {
         const form = ctx.configForms.get(SETTINGS_NAMESPACE)
         const promptStorage = createPromptStorage()
